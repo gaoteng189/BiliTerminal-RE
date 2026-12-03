@@ -18,6 +18,16 @@
 
 ## 1. 当前版本状态
 
+- **26.12.03 缓存页不再因 `Android/media` 下的非法文件名整页崩溃（健壮性，无对应反馈）**：排查宣传片素材时偶然踩出——缓存页一进去就闪退回上一页，`logcat` 里是
+  `Abort message: 'JNI DETECTED ERROR IN APPLICATION: input is not valid Modified UTF-8: illegal start byte 0xb5' ... in call to NewStringUTF ... from java.lang.String[] java.io.UnixFileSystem.list0(java.io.File)`。
+  - **根因**：`CacheTreeSignature.of()` → `ExternalCacheRoots.candidateRoots()` → `containerSubDirs(Android/media 下每个子目录)` → `pkgDir.listFiles()`。`File.list()` 底层 `UnixFileSystem.list0` 用 `NewStringUTF` 把文件名转成 Java 字符串，**遇到非 UTF-8 字节时 ART 直接 abort 进程**（fail-fast，`try/catch` 接不住，不是 Java 异常）。而 `candidateRoots` 刻意**不校验包名**（为兼容改过 applicationId 的分叉仓库），所以 `Android/media/` 下**任何**目录都会成为候选根。
+  - **为什么是真问题而不是测试残留**：`Android/media` 下出现非 UTF-8 文件名有真实来源——别的 App 用 native 代码写的、老 GBK 工具经 MTP 拷进来的。一旦命中，**缓存页永久崩溃且无法通过 UI 自救**（一进就崩，只能清 App 数据或手动删目录）。只在 `ro.debuggable=1`（模拟器 / userdebug 手表 ROM）上 abort；普通 user 版 CheckJNI 默认关闭，更可能表现为列表里出现乱码条目。
+  - **修法**：`ExternalCacheRoots` 新增纯字符串函数 `looksLikePackageDir(name)`，在 `containerSubDirs()` **之前**挡掉名字不像包名的目录——**不去 list 它的内容**。判据按 Android 包名规则收紧：首字符 ASCII 字母、必须含 `.`、不能有连续点、只允许 ASCII 字母/数字/`.`/`_`、长度 ≤128。**不能用 `Char.isLetterOrDigit()`**（它对中文返回 `true`，这个防御就白写了）。
+  - **为什么这样改是安全的**：Android 包名规则保证「合法包名一定带点、且只含 ASCII」，所以真实的分叉仓库缓存目录一个都不会被漏掉；`Android/media` 这一层本身只会是包名，list 它是安全的，危险只在于去 list 一个名字可疑的目录内部。
+  - **L1（26.12.03 本机 MuMu，`adb root`）**：造 `Android/media/rebili_old/\262\342\312\324`（GBK 字节的目录名）做 A/B 对照——**修复前**（21:40、22:04 两次）一进缓存页就 abort；**修复后**（22:20:57、22:2x 两次）同一份脏目录仍在盘上，缓存页正常打开：`进入缓存页 reusedSnapshot=false 耗时=155ms 条目数=3 夹数=0`，无任何 FATAL/Abort。
+  - **L0**：两 flavor 各 **367 套件 / 4005 用例 / 0 失败**；新增 `ExternalCacheRootsPackageNameTest` 8 例（真实包名 / 共存版 / 上游原作 / 无点目录 `rebili_old` / 中文名 / GBK 字节按 ISO-8859-1 解出的名字 / 首字符 / 连续点 / 空值与超长 / 含空格与其他符号）。
+  - **已知局限（记在案，未修）**：非法文件名如果落在**合法包名目录内部**（如 `Android/media/com.foo.bar/<GBK 名>`），`containerSubDirs` 仍会 list 到并崩溃。要彻底解决得绕开 `File.list()`，而 Android 没有可用的公开替代（`android.system.Os.listdir` 不是 public API），成本远高于收益——正常 App 的媒体目录里不会出现非法名，只有外部工具写入才可能。
+
 - **26.12.03 下载任务报「服务器返回 HTTP 567 / 403」：B 站 CDN 只认「有界 Range」（bug，模拟器实测发现）**：模拟器里两条下载任务都停在「下载出错：服务器返回 HTTP 567」，重试仍败、失败后 `.DOWNLOADING` 残留被自动清掉。先说结论：**不是模拟器网络、不是登录态、不是 durl 与 DASH 的差别，是我们发的请求头里没带合规的 `Range`**。
   - **对照实验（同一套 Referer / Origin / UA、匿名、同一个签名 URL）**：`HEAD` → akamai 403 / bilivideo 567；`GET` 裸请求 → 403 / 567；`GET` + `Range: bytes=0-` → 403 / 206；`GET` + `Range: bytes=0-<总长>`（上界越界）→ 403 / 206；`GET` + `Range: bytes=0-<总长-1>` → **206 / 206**；任意「有界且上界 ≤ 总长-1」的 Range → 206 / 206；起点 = 总长 → 416 / 416。两条线共同的解法就是「带上界写死成文件末尾的 Range」。失败响应体不是视频，而是错误页 HTML（akamai 是 `Access Denied`，bilivideo 是一段内联 CSS 的占位页）。`fnval=4048`（DASH）与 `fnval=1`（durl）规律一致。
   - **代码根因（两处叠加）**：`app/src/main/java/com/RobinNotBad/BiliClient/service/DownloadService.kt` 的 `executeGet` 原来只在 `rangeFrom > 0` 时才加 `Range` 头，**首次下载 `rangeFrom == 0` 于是发的是裸 GET**，正好撞开关；而 `downFileSpeed` 一上来先 `HEAD` 探总长，HEAD 本身就被拒，`totalSize` 永远是 0，于是「分片（高速）下载」这条路从上线起就没被真正启用过——失败信息里的 HTTP 567 就是这么来的（文案在 `app/src/main/res/values/strings.xml:1172-1173`，调用点在 `DownloadService.kt:2131` 与 `:2251`）。

@@ -63,6 +63,17 @@ object ExternalCacheRoots {
         val mediaChildren = mediaContainer.listFiles() ?: emptyArray()
         for (child in mediaChildren) {
             if (!child.isDirectory) continue
+            // 防御：名字不像包名的目录直接跳过，**且绝不能去 list 它的内容**。
+            // `File.list()` 底层是 `UnixFileSystem.list0` → `NewStringUTF`，遇到非 UTF-8 字节的
+            // 文件名时 ART 会直接 abort 进程（fail-fast，try/catch 接不住）。而 Android/media 下
+            // 这种目录并不罕见：别的 App 用 native 写的文件名、老 GBK 工具经 MTP 拷进来的文件，
+            // 都会留下非法字节。真命中时缓存页会**永久崩溃且无法自救**（一进就崩）。
+            // Android 包名规则保证「合法包名一定带点、且只含 ASCII」，所以这条纯字符串判据
+            // 不会漏掉任何真实的分叉仓库缓存目录。
+            if (!looksLikePackageDir(child.name)) {
+                Logu.w(TAG, "跳过不像包名的目录 " + child.absolutePath)
+                continue
+            }
             val nested = containerSubDirs(child)
             if (nested.isEmpty()) {
                 addRoot(child, seen, out)
@@ -104,6 +115,32 @@ object ExternalCacheRoots {
 
     /** 与本机 `FolderManager` 的文件夹记录同名；这里只做存在性判断，不需要解析。 */
     private const val FOLDERS_FILE_NAME = ".folders_info.json"
+
+    /**
+     * 目录名是否像一个 Android 包名（`com.foo.Bar` / `com.foo.Bar.re` / `tv.danmaku.bili`）。
+     *
+     * **纯字符串判断，不碰文件系统** —— 这是本函数的全部意义所在。`Android/media` 下的目录名
+     * 可能不是合法 UTF-8（见 [candidateRoots] 里的注释），而把它交给 `File.list()` 会让进程
+     * 直接 abort，所以必须在 list 之前就挡掉。
+     *
+     * 判据按 Android 包名规则收紧：首字符必须是 ASCII 字母、必须含 `.`、不能有连续点、
+     * 只允许 ASCII 字母 / 数字 / `.` / `_`。真实的分叉仓库包名全部满足，不会误伤。
+     *
+     * 注意不能用 `Char.isLetterOrDigit()`：它对中文也返回 true，那样一个「中文目录名」
+     * 会被判成合法，这个防御就白写了。
+     */
+    internal fun looksLikePackageDir(name: String?): Boolean {
+        if (name.isNullOrEmpty()) return false
+        // 包名长度远小于此；超长的多半是文件系统里的异常条目
+        if (name.length > 128) return false
+        val first = name[0]
+        if (first !in 'a'..'z' && first !in 'A'..'Z') return false
+        if (name.indexOf('.') < 0) return false
+        if (name.contains("..")) return false
+        return name.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '.' || it == '_' }
+    }
+
+    private const val TAG = "ExternalCacheRoots"
 
     private fun addRoot(dir: File, seen: MutableSet<String>, out: MutableList<File>) {
         if (!dir.isDirectory) return
