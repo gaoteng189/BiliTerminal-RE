@@ -1569,7 +1569,7 @@ CenterThreadPool.supplyAsyncWithLiveData { fetch...().getOrThrow() }
 - **合集取消订阅前缀是 v3，PiliPlus 的常量是错的**：PiliPlus `Api.unfavSeason = '/x/fav/season/unfav'`（无 v3）实测 **HTTP 404**；正确是 `/x/v3/fav/season/unfav`（本机 2026-11-02 实测：v3 返回 -101「账号未登录」，无 v3 的 404）。`/x/v3/fav/season/fav` 同理。
 - **`space/fav/season/list` 的响应形状（实测）**：`data.info` 只有 `id/season_type/title/cover/upper/cnt_info/media_count/intro`，**没有 `fav_state`**（匿名请求；登录态未验证）；`data.medias[]` 每条 `id` 是 **avid**、还有 `bvid/duration/pubtime/upper/cnt_info`，没有 `has_more`（用 `info.media_count` 判到底）。`getSeasonFavState` 读不到 `fav_state` 时回退翻「我的订阅」前 3 页找 season，不要假设服务端一定给。
 - **`platform=web` 不能漏**：`x/v3/fav/folder/collected/list` 不带这个参数时**只返回收藏夹、不返回合集**（`bilibili-API/docs/fav/info.md:273` 明写）。`up_mid` 传自己的 mid；接口返回 `data.count/list/has_more`，**`has_more` 缺失时按「没有下一页」处理**，宁可提前停也不要无限翻。
-- **`type` 决定 id 语义，别混**：`type=11` 收藏夹，`id` 是 **media_id**（进只读的 `FavoriteVideoListActivity`，`readOnly=true`）；`type=21` 合集，`id` 是 **season_id**（走 `x/space/fav/season/list`）。**不能**拿 21 的 id 去当 aid/media_id，也不能用 `CollectionInfoActivity`（那个是 `ugc_season`，从视频 aid 反查）。
+- **`type` 决定 id 语义，别混**：`type=11` 收藏夹，`id` 是 **media_id**（进只读的 `FavoriteVideoListActivity`，`readOnly=true`）；`type=21` 合集，`id` 是 **season_id**（走 `x/space/fav/season/list`）。**不能**拿 21 的 id 去当 aid/media_id，也不能用 `CollectionInfoActivity`（那个是 `ugc_season`，从视频 aid 反查）。\n- **订阅列表里绝大多数是合集，点进去是另一套页面**（26.12.04 修 bug）：实测自己的 `collected/list` 20 条里 19 条 `type=21`、只有 1 条 `type=11`，所以用户从订阅页点进去几乎总是落在 **`SubSeasonDetailActivity`**（合集详情，`x/space/fav/season/list`），**不是** `FavoriteVideoListActivity`，也不是 `CollectionInfoActivity`。两个页面都是 `RefreshListActivity`、共用 `activity_simple_refresh.xml`，所以 `btn_sub` 一定存在，差别只在谁调了 `TopbarActions.showPill`——合集详情页 26.12.04 之前**一次都没调**，于是顶栏空着、看起来像「已订阅按钮没了」。现在两页口径统一：`util/SubscriptionPillPolicy.kt` 的 `shouldShowPill(itemId, mid)` 决定给不给入口（只有未登录 / 拿不到 id 才不给），`isSubscribed(code, favState)` 决定「已订阅」文案（返回码非 0 一律当未订阅、但胶囊保留）。新增合集页入口时照 `SubSeasonDetailActivity.setupSubscribeBar()` 抄，别再各写一套判断。
 - **两种取消订阅端点不同**：收藏夹 `POST x/v3/fav/folder/unfav`（`media_id`+`csrf`）、合集 `POST x/v3/fav/season/unfav`（`platform=web`+`season_id`+`csrf`）。**参数名有历史分歧**：Web 文档写 `media_ids`（复数），PiliPlus 实现发 `media_id`（单数）——`SubscriptionApi.cancelFolderSubscription` 主发单数，**只有返回 -400 才用复数重试一次**，不要无脑双发。
 - **`state==1` 必须拦**：失效条目压暗，点击只提示、不发详情请求（否则整页白屏/404）。点击判定放在 Activity，不在 adapter 里发网络。
 - **空列表必须判到底**：`SubSeasonDetailActivity.isEnd()` 里「本页不满 20 条」的退化判据对 `size==0` 不成立（`0 % 20 == 0`），必须显式 `size == 0` 返回 true，否则滚动监听会无限翻页。
@@ -2055,6 +2055,8 @@ setOnLoadMoreListener { page -> load(page) } // 4. page 已由基类自增，别
 ---
 
 ### 8.7 外观三模块：配色 / 卡片圆角 / 字体（26.09.11 起）
+
+**手表 M3 实验分支（26.12.03）**：七套公开主题在 `themes.xml` 中将 Material 3 的主色、容器、前景和描边角色映射到品牌配色。深浅基底由两个 `themes_base.xml` 随现有手动模式选择，紧凑字号在 `styles_m3_pages.xml` 定义。菜单和对话框从当前主题取色，播放器视频叠层单独使用暗色资源。伪装页沿用独立主题。
 
 **位置**：`ui/appearance/`。三个模块**完全独立**（各自一个 key、互不干涉），
 由一个门面统一收口读写与「外观已变更」通知。
@@ -2547,6 +2549,32 @@ TTF/OTF/TTC，应用把它**拷进私有目录**（`filesDir/custom_font/custom_
 - **硬约束**：① 写正则别在字符组里放「`[` 紧跟 `:`」，要在同一字符组里带多种冒号就写 `[：:]`（全角在前）；② 任何进 `<clinit>` 的 `Regex(...)` / `Pattern.compile` 都要按上面的方式兜底，别在 object 顶层直接编；③ 这类问题 JVM 单测抓不到，只能盯正则字面量——守卫见 `app/src/test/java/com/RobinNotBad/BiliClient/util/CommentTimeStampsTest.kt` 的 `regexTextsNeverContainPosixClassPrefix()`（对 `LONG_PATTERN` / `SHORT_PATTERN` 断言不含 `[:`）。
 - **同类排查（26.12.03）**：全仓 `app/src` 的 `.kt` 里 `[:` 只出现在 `util/CommentTimeStamps.kt` 的两条正则上（`ui/widget/PlayerButtonSlots.kt:313` 的 `[:cellParams]` 是 KDoc 引用，不是正则）；Java 侧同类写法未扫到。
 - **旁证**：仓库里 `docs/review/fix-progress.md` §1 顶部的 26.12.03 条记着这次崩溃的完整取证（mapping 解混淆、14 条拆分矩阵、设备探针工程）。
+
+### 7.96 界面风格（Material 3 / 经典）：样式靠主题覆盖层换，开关「形状」只能靠换控件类（26.12.04）
+
+- **要解决的问题**：用户要「M3 与经典两套外观」可切，且经典要把卡片 / 按钮 / 开关形状 / 播放器全部还原成 PR #48 之前的样子，同时以后加新风格（苹果等）成本要低。
+- **机制（三层，按应用顺序）**：
+  1. `ui/appearance/UiStyle.kt`：`object`，键 `SettingsKeys.UI_STYLE`（`ui_style`），值 `m3`（默认）/ `classic`；`overlayResId()` 按风格 + 明暗选 `ThemeOverlay.ReBili.UiStyle.Classic(_Light)`；`applyTo(activity, style, light)` 只做 `theme.applyStyle(resId, true)`。
+  2. `activity/base/BaseActivity.kt`：`setTheme(...)`（:139）→ `super.onCreate` → `ColorScheme.applyWindowTheme`（:167）→ **`UiStyle.applyTo(this)`** → `GlassStyle.applyTo(this)`（:169）。顺序不能反：风格是内层形状，玻璃是最外层观感，玻璃覆盖层里的 `CardStyle.Glass` 继承自当前风格无关的 `CardStyle`，所以必须先风格后玻璃。
+  3. `ui/appearance/ClassicSwitchFactory.kt`：经典风格下把已经 inflate 出来的 `MaterialSwitch` 就地换成 `SwitchMaterial`——`applyTo(root)` 递归找 `MaterialSwitch`，逐个在原位置 `removeViewAt(index)` + `addView(新控件, index, 原 LayoutParams)`。挂点三处：`BaseActivity.onContentChanged`（`setContentView` 之后必被调用，同时覆盖 `asyncInflate` 换布局）、`adapter/SettingsAdapter.kt` 与 `adapter/message/MessageSettingsAdapter.kt` 里 inflate `cell_setting_switch` 之后（列表项不走 Activity 的内容视图）。
+- **坑 1：样式覆盖层换不了控件类**。卡片 / 按钮 / 单选都能用 `<item name="materialCardViewStyle">` 之类换掉，开关的**形状**却是 MaterialSwitch 这个类自己画的（胶囊轨道 + 圆点），主题属性只能调尺寸与颜色。所以开关只能换类。
+- **坑 2：换类不能挂在 `LayoutInflater` 上**。最初的做法是在 `BaseActivity.onCreate` 里 `layoutInflater.factory2 = 包装工厂`，真机一进设置页就崩：`java.lang.IllegalStateException: A factory has already been set on this LayoutInflater`（`LayoutInflater.java:352`，栈顶是 `ClassicSwitchFactory.install` → `BaseActivity.onCreate`）。原因是 AppCompat 在 `super.onCreate` 阶段（`AppCompatDelegateImpl.installViewFactory`）已经装了自己的 Factory2，**之后再 `setFactory2` 必抛**；换成 `setFactory` 也一样被占用。所以只能在视图挂上之后换控件，见上面第 3 条。
+- **坑 2 续：换类时不能把 AttributeSet 原样传下去**。布局里每个开关都写着 `style="@style/Widget.ReBili.SettingsSwitch"`，该样式 parent 是 `Widget.Material3.CompoundButton.MaterialSwitch`，里面钉死了 `android:thumb=@drawable/mtrl_switch_thumb` / `track=@drawable/mtrl_switch_track`（实测 material-1.12.0.aar）。**XML 里的 `style` 优先级高于 defStyleAttr**，原样传下去 SwitchMaterial 仍会照 M3 的轨道画——换了类却还是 M3 形状。正确做法是不带 attrs 构造（形状回到主题 `switchStyle`，即 `SwitchCompatStyle`，与 PR #48 之前一致），再把 `id / text / checked / enabled / clickable` 从 attrs 抄过去；`layout_*` 由父容器处理。
+- **坑 3：维度属性不能走 `?attr/`**（旧账，见 `values/styles.xml` 文件头）：`cardCornerRadius` 用 `?attr/appCornerRadius` + `applyStyle` 真机上半径变 0，所以经典卡片圆角直接写 `@dimen/card_round`，圆角开关仍走 `ui/appearance/CornerRadius.kt` 运行时套。
+- **播放器跟随**：播放器不继承 `BaseActivity`（自己 `setTheme`），所以在 `PlayerActivity.kt:1508` 的 `setTheme(...)` 之后自己调 `UiStyle.applyTo(this, light = false)`（播放器恒暗色，与「颜色模式」无关）。播放器皮肤不再直接引用 `@color/player_m3_*`：`values/attrs_ui_style.xml` 定义 13 个主题属性（`playerVideoBackground` / `playerOnSurface` / `playerOnSurfaceWeak` / `playerOnSurfaceVariant` / `playerShadow` / `playerScrim` / `playerScrimStrong` / `playerHintSurface` / `playerControlSurface` / `playerPanelBackground` / `playerActionBackground` / `playerCenterButton` / `playerAvatarRing`），**默认值（M3 那套）必须写在 `values/themes_base.xml` 与 `values-notnight/themes_base.xml` 的 `Base.Theme.BiliTerminal`**（所有配色主题都继承它），覆盖层只写经典取值；代码侧统一走 `ui/appearance/ThemeAttrs.kt` 的 `color()` / `drawableRes()`。
+- **坑 4：`?attr/` 引用的默认值必须落在所有会 inflate 的主题上**，否则 inflate 直接崩（与 `attrs_glass.xml` 同一条约定）。`Theme.NoSwipe`（parent `android:Theme.Black`）与 `ThemeOverlay.*.Dialog`（parent `ThemeOverlay.Material3.MaterialAlertDialog`）**不继承** `Base.Theme.BiliTerminal`——往这两个主题会 inflate 的布局里加新 `?attr/` 前，先确认属性有定义，或者别加。
+- **加新风格（C5 约定）**：新建一个 `values/themes_<风格>.xml`（样式 + 覆盖层）→ `UiStyle` 里加常量、显示名、`overlayResId()` 分支 → `strings.xml` 一条文案；布局与页面代码一律不动（开关类若有差异，在 `ClassicSwitchFactory` 里按风格判断；注意 `SwitchMaterial` 的 defStyleAttr 是 `switchMaterialStyle` 而不是 appcompat 的 `switchStyle`，经典覆盖层里那条 `switchStyle` 对它不起作用——PR #48 之前的布局同样不带 `style`、同样读 `switchMaterialStyle`，所以裸构造正好复现旧观感）。
+- **文字也分风格（26.12.04 追加，`0353b5fc`）**：`TextAppearance.ReBili.*` 不再把字族与字距写死，改成 `?attr/reBiliTypefaceMedium` 与六个 `?attr/reBiliLetterSpacing{TitleMedium,TitleSmall,BodyMedium,BodySmall,LabelMedium,LabelSmall}`（定义在 `values/attrs_ui_style.xml`）。M3 默认值（`sans-serif-medium` + 0.009375 / 0.00714286 / 0.01785714 / 0.03333333 / 0.04166667 / 0.04545455）写在 `values/themes_base.xml` 与 `values-notnight/themes_base.xml`；经典取值在 `ThemeOverlay.ReBili.UiStyle.Classic` 里换成 `sans-serif` + 全部 0。字号（`@dimen/text_*`）与字色（`?attr/colorOnSurface*`）一个字没动——用户只要字重与字距回退。
+- **坑 5：这七个文本属性也得给「不走 `Base.Theme.BiliTerminal` 的主题」补默认值**，否则 `?attr/` 取不到就是 inflate 期 `Resources$NotFoundException`（与坑 4 同源）。做法是新增两个只装默认值的父主题：`Theme.ReBili.NoSwipe`（parent `android:Theme.Black`）与 `ThemeOverlay.ReBili.TextDefaults`（parent `ThemeOverlay.Material3.MaterialAlertDialog`），再把 7 个 `Theme.*.NoSwipe` 与 `ThemeOverlay.BiliClient.Dialog` 的 parent 改成它们。
+- **已知边界**：`activity_setting_search` 那 5 行文字在经典下与改动前完全一致，**不是遗漏**——它们的开关被 `ClassicSwitchFactory` 换成裸构造的 `SwitchMaterial`，文字样式走 AppCompat `switchMaterialStyle` 的默认值，本来就不读 `TextAppearance.ReBili.*`（PR #48 之前也是这样）。另外只有 Topbar / PageClock / CardTitle / SegmentedLabel / SegmentedTab 换了字族，`Body` 与 `CardCaption` 只换字距——正文与说明文字的字族本来就取父级 `TextAppearance.Material3.*` 的 sans-serif，两套风格一致。`activity_setting_search` 等页面的 5 个开关、`cell_setting_switch` 都在钩子覆盖范围内，`SettingsAdapter` 的控件类型已放宽到 `SwitchCompat`。
+
+### 7.97 主题覆盖层换不掉「布局字面量」：写进 XML 的图标与字号，切回经典时不会跟着回去（26.12.04）
+
+- **现象**：加好界面风格（§7.96）后切到「经典」，卡片、按钮、单选、开关、播放器全回去了，唯独**菜单页没有回退**——菜单行还是「左侧图标 + 右侧小字」。
+- **根因**：主题覆盖层只能替换**样式引用**（`materialButtonStyle` 这类），换不掉**布局文件里写死的东西**。PR #48 给菜单行新建了 `app/src/main/res/layout/item_menu_destination.xml`，里面直接写了 `app:icon` 的容纳位置与 `android:textAppearance="?attr/textAppearanceLabelLarge"`（M3 字号）；`MenuActivity.navigationRow()` 又固定调用 `setIconResource(...)`。这两处都不经过主题，所以覆盖层再怎么换按钮样式，行里仍然有图标。
+- **改法（行结构交给页面代码判）**：新增 `ui/appearance/MenuStyle.kt`（键 `SettingsKeys.MENU_STYLE`，值 `follow` 默认 / `icon` / `text`），`resolve(style, uiStyle)` 只返回 `ICON` 或 `TEXT`——`follow` 时按 `UiStyle.isClassic(uiStyle)` 决定，显式档位不被界面风格改写。页面侧只有一处判断：`MenuActivity.menuRow(icon)` 图标行走 `navigationRow(icon)`、纯文字走裸 `MaterialButton(this)`（形状配色仍由 `materialButtonStyle` 管，经典覆盖层会换回 PR #48 之前那套按钮）。
+- **一般化的教训**：往「会被多套风格共用」的页面上加控件时，**凡是会影响观感的行/列结构（有没有图标、几行文字、固定字号），都要走可以按风格分叉的代码路径，不要写死在布局里**；主题覆盖层只管样式引用与颜色，管不到布局结构。写死之后，风格切换只能回退一半，而且不会报错——只在屏幕上悄悄不对。
+- **同一坑的另一面**：`item_menu_destination.xml` 里若哪天加了 `?attr/xxx`，记得默认值要落在所有会 inflate 它的主题上（见 §7.96 坑 4）。
 
 ---
 

@@ -40,6 +40,7 @@ import com.RobinNotBad.BiliClient.util.MenuConfig
 import com.RobinNotBad.BiliClient.util.MessageUnreadRefresh
 import com.RobinNotBad.BiliClient.util.MessageUnreadRefresher
 import com.RobinNotBad.BiliClient.util.SharedPreferencesUtil
+import com.RobinNotBad.BiliClient.ui.appearance.MenuStyle
 import com.google.android.material.button.MaterialButton
 import java.util.LinkedHashMap
 
@@ -216,7 +217,7 @@ class MenuActivity : BaseActivity() {
         // 「更多」就是列表里的最后一个普通按钮：尺寸、行高、滚动行为都跟上面那些完全一样，
         // 只是落在列表末尾（要翻到底才看得见），不是浮在屏幕上的悬浮条。
         if (showMore && hidden.isNotEmpty()) {
-            val more = MaterialButton(this)
+            val more = menuRow(R.drawable.icon_menu)
             more.text = getString(if (hiddenExpanded) R.string.btn_menu_more_collapse else R.string.btn_menu_more)
             more.setOnClickListener { toggleHidden() }
             menuLayout.addView(more, params)
@@ -263,7 +264,7 @@ class MenuActivity : BaseActivity() {
      * @param hiddenItem 折叠区里的按钮：不接管动态/消息的未读文案刷新（那两个只能有一个实例）
      */
     private fun createButton(btn: String, hiddenItem: Boolean): MaterialButton {
-        val materialButton = MaterialButton(this)
+        val materialButton = menuRow(iconFor(btn))
         when (btn) {
             "login" -> materialButton.text = UiText.of("登录")
             MenuConfig.EXIT -> materialButton.text = getString(R.string.btn_exit)
@@ -298,6 +299,65 @@ class MenuActivity : BaseActivity() {
         }
         return materialButton
     }
+
+    /**
+     * 菜单行用哪个图标。纯文字档下这份映射用不到——[menuRow] 根本不会去取它。
+     *
+     * 用的是 `icon_menu_*` 这一套（24 网格 / 2.2 圆头描边的线性图标，按 18dp 的显示尺寸设计的），
+     * 几何源在 `design/menu-icons/gen_icons.py`。**不复用** `icon_folder` / `icon_nav_media` 那些旧图标：
+     * 它们还被文件列表、收藏页、短视频页共用，换掉会连带改到别的页面。
+     *
+     * 每个入口给一枚不同的轮廓：推荐＝小电视、番剧＝猫耳屏、电影＝场记板、短视频＝竖屏、热门＝火焰、
+     * 热搜＝上升折线、排行榜＝三柱。26.12.04 之前「热门 / 热搜 / 排行榜」共用一枚上升折线，
+     * 18dp 下三行几乎一样，用户看不出区别。
+     */
+    private fun iconFor(btn: String): Int = when (btn) {
+        "recommend" -> R.drawable.icon_menu_home
+        "short_video" -> R.drawable.icon_menu_short
+        "popular" -> R.drawable.icon_menu_flame
+        "ranking" -> R.drawable.icon_menu_bars
+        "hotsearch" -> R.drawable.icon_menu_trend
+        "search" -> R.drawable.icon_menu_search
+        MenuConfig.BANGUMI -> R.drawable.icon_menu_bangumi
+        MenuConfig.MOVIE -> R.drawable.icon_menu_movie
+        "live" -> R.drawable.icon_menu_live
+        "login", "myspace" -> R.drawable.icon_menu_person
+        "dynamic" -> R.drawable.icon_menu_rss
+        "message" -> R.drawable.icon_menu_message
+        "local" -> R.drawable.icon_menu_folder
+        "settings" -> R.drawable.icon_menu_settings
+        "timeline" -> R.drawable.icon_menu_clock
+        MenuConfig.WATCH_LATER -> R.drawable.icon_menu_bookmark
+        "precious" -> R.drawable.icon_menu_star
+        MenuConfig.RESUME -> R.drawable.icon_menu_play
+        MenuConfig.EXIT -> R.drawable.icon_menu_exit
+        else -> R.drawable.icon_menu_more
+    }
+
+    /**
+     * 造一行菜单按钮：图标行还是纯文字行，由设置里的「菜单样式」决定（见 [MenuStyle]）。
+     *
+     * 这一步是「切回经典后菜单页没回退」的修复点：PR #48 把图标与 M3 字号写进了
+     * `item_menu_destination.xml` 这个布局字面量，界面风格的覆盖层只能换样式引用、换不掉它，
+     * 所以行结构必须由页面代码按档位自己选。
+     */
+    private fun menuRow(icon: Int): MaterialButton =
+        if (MenuStyle.showsIcon()) navigationRow(icon) else textRow()
+
+    private fun navigationRow(icon: Int): MaterialButton =
+        (layoutInflater.inflate(R.layout.item_menu_destination, menuLayout, false) as MaterialButton).apply {
+            setIconResource(icon)
+            // 玻璃和经典终端主题可能另定前景色，图标与标签共用同一组状态色。
+            iconTint = textColors
+        }
+
+    /**
+     * 纯文字行：不带图标的整行按钮，也就是 PR #48 之前菜单页的样子。
+     *
+     * 形状与配色不归这里管——它是主题里 `materialButtonStyle` 的事，经典覆盖层会把它换成
+     * PR #48 之前那套按钮；这里只负责「不带图标、不用图标行布局」。
+     */
+    private fun textRow(): MaterialButton = MaterialButton(this)
 
     override fun onStart() {
         super.onStart()
