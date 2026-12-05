@@ -1016,6 +1016,28 @@
     <string name="feedback_ok_no_image">已收到（没带截图），反馈编号：%1$d\n感谢你的反馈！</string>
     <!-- 详情页「追加说明」里的附图入口：只显示 n/3，点它挑图，点缩略图移除 -->
     <string name="feedback_note_image_add">附图（%1$d/%2$d）</string>
+    <!-- 26.12.05：反馈编号。用户跟开发者对话时只报「#321」，所以列表与详情页都显示同一份 -->
+    <string name="feedback_number">#%1$d</string>
+
+    <!-- 反馈追加说明：复用评论区发送页（WriteReplyActivity）当编辑器，表情与 @ 整块收起（26.12.05） -->
+    <string name="pagename_feedback_note">追加说明</string>
+    <string name="hint_feedback_note">补充复现步骤或说明…</string>
+    <string name="feedback_note_empty">说点什么，或带一张截图</string>
+
+    <!-- 反馈统计页（26.12.05）：入口在我反馈页底部，只算「已结束」为已解决 -->
+    <string name="pagename_feedback_stats">反馈统计</string>
+    <string name="feedback_stats_entry">统计</string>
+    <string name="feedback_stats_total">共提出</string>
+    <string name="feedback_stats_resolved">已解决</string>
+    <string name="feedback_stats_unresolved">未解决</string>
+    <string name="feedback_stats_unit">%1$d 条</string>
+    <string name="feedback_stats_category_row">%1$s · %2$d 条</string>
+    <string name="feedback_stats_by_category">按分类</string>
+    <string name="feedback_stats_definition">「已解决」只算状态为「已结束」的反馈</string>
+    <string name="feedback_stats_empty">还没有提交过反馈</string>
+    <string name="feedback_stats_fail">统计加载失败\n点我重试</string>
+    <string name="feedback_stats_loading">正在统计…</string>
+
 
     <!-- ==================== 匿名统计与崩溃上报（自建服务器，26.10.09 新增） ==================== -->
     <string name="setting_telemetry">匿名使用统计</string>
@@ -2378,6 +2400,18 @@
     <!-- 多选「全不选」（26.11.11，反馈 #94）：缓存页与下载列表页的多选条共用；
          「全选」复用上面那条 btn_select_all，别在这里重复定义（重复会被 AAPT 判重复资源）。 -->
     <string name="btn_unselect_all">全不选</string>
+    <!-- 通用多选弹窗（TerminalDialog.multiChoice / multiGroupChoice，26.12.05）：
+         计数行、全选行、分组折叠与「全选本组」都由组件统一出文案，调用方只给标题与条目。
+         「全选」复用上面的 btn_select_all，「取消」复用 btn_cancel，别重复定义。 -->
+    <string name="dialog_multi_selected">已选 %1$d 项</string>
+    <string name="dialog_multi_deselect_all">取消全选</string>
+    <string name="dialog_multi_group_title">%1$s · 已选 %2$d/%3$d</string>
+    <string name="dialog_multi_group_select">全选本组</string>
+    <string name="dialog_multi_group_clear">取消本组</string>
+    <string name="dialog_multi_expand">展开</string>
+    <string name="dialog_multi_collapse">收起</string>
+    <string name="dialog_multi_limit_reached">最多选 %1$d 项</string>
+    <string name="dialog_multi_empty_list">没有可选的条目</string>
     <string name="uitext_seriesinfoactivity_001">系列详情</string>
     <string name="uitext_multipageactivity_001">已在下载队列</string>
     <string name="uitext_qualitychooseractivity_004">4K 超清</string>
@@ -3382,9 +3416,14 @@
     <string name="desc_setting_player_default_danmaku">开播时的弹幕开关；「沿用上次」= 上次退出播放器时的实际状态</string>
     <string name="setting_player_default_audio_only">听视频模式</string>
     <string name="setting_player_default_loop">循环播放</string>
-    <string name="desc_setting_player_default_loop">单集播放结束后循环重播当前视频</string>
+    <string name="desc_setting_player_default_loop">单集播放结束后循环重播当前视频；收藏夹与缓存合集另有下面的「合集：循环播放」一项，默认跟随这里</string>
     <string name="setting_player_default_autonext">自动连播</string>
-    <string name="desc_setting_player_default_autonext">多分P视频播完当前分P后自动播下一个</string>
+    <string name="desc_setting_player_default_autonext">多分P视频播完当前分P后自动播下一个；收藏夹与缓存合集另有下面的「合集：自动连播」一项，默认跟随这里</string>
+    <string name="setting_player_default_loop_list">合集：循环播放</string>
+    <string name="desc_setting_player_default_loop_list">收藏夹、缓存文件夹里的合集用这一个模式；「跟随单视频」= 与上面的「循环播放」一致</string>
+    <string name="setting_player_default_autonext_list">合集：自动连播</string>
+    <string name="desc_setting_player_default_autonext_list">收藏夹、缓存文件夹里的合集用这一个模式；「跟随单视频」= 与上面的「自动连播」一致</string>
+    <string name="setting_player_option_follow_single">跟随单视频</string>
     <string name="setting_player_default_speed">倍速</string>
     <string name="desc_setting_player_default_speed">开播时的播放速度；「沿用上次」= 上次用过的倍速</string>
     <string name="setting_player_speed_option_custom">自定义…</string>

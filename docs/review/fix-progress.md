@@ -18,6 +18,37 @@
 
 ## 1. 当前版本状态
 
+- **26.12.05 反馈页加统计页 + 列表与详情显示反馈编号 + 追加说明改用评论区的发送页（改动，用户原话「反馈页增加新页面，用于向用户展示已经提出多少反馈，又有多少条已经解决；我的反馈页的反馈；追加说明按钮复用评论区发送组件，隐藏表情界面」）**：
+  - **口径（用户拍板，5 条）**：统计入口放「我的反馈」列表底部；「已解决」只算状态「已结束」（`FeedbackState.CLOSED`，即点过「问题已解决？」）；统计页 = 三个数字（共提出 / 已解决 / 未解决）+ 按分类分布；编号 `#321` 在列表项与详情页都显示；追加说明改用发送页后，图在发送页里选（仍是最多 3 张），详情页旧的附图入口去掉。
+  - **统计页**（新增 `util/FeedbackStats.kt` 纯函数 + `activity/feedback/FeedbackStatsActivity.kt` + `res/layout/activity_feedback_stats.xml` + `res/layout/feedback_stats_bar.xml`）：`FeedbackStats.summarize()` 只吃 `TerminalApi.getMyFeedback()` 的结果，`resolved` 只数 `FeedbackState.resolve(item) == CLOSED`、`unresolved` 现算，空分类归 `TerminalApi.CATEGORY_OTHER`；分类按 bug → suggestion → content → performance → other 固定顺序，未知分类排在后面按条数降序。页面在 `CenterThreadPool.run` 里重拉、不落盘，失败态点一下就重拉，`total == 0` 只留一句空态并把三数字卡与分类区一起藏掉。
+  - **入口**（`activity/feedback/FeedbackListActivity.kt`）：`setupStatsBar()` 取 `swipeRefreshLayout` 的父（`activity_simple_refresh.xml` 里那个竖直 LinearLayout，末尾就是页面底部）addView 一条「统计」，点进统计页；列表为空时这条也隐藏。
+  - **编号**：`res/layout/cell_feedback_list.xml` 原来只有时间的行改成 `number` + `time` 两个 TextView（时间占 weight 1、`ellipsize=end`）；`adapter/FeedbackListAdapter.kt` 绑 `getString(R.string.feedback_number, item.id)`；`activity/feedback/FeedbackDetailActivity.kt` 的 `renderMeta()` 标题行改成「#321 · 分类 · 状态」。
+  - **追加说明改用发送页**（`activity/reply/WriteReplyActivity.kt` + `res/layout/activity_write_reply.xml`）：给同一个发送页加「反馈追加说明」模式——`EXTRA_FEEDBACK_ID` 大于 0 即生效，页名「追加说明」、hint 换成本页专用的补充说明、`emote` 与 `at` 两张卡 `GONE`、可按 `EXTRA_MAX_LENGTH` 挂 `InputFilter.LengthFilter`、进页面回填原文与已选图；图片卡改走 `FeedbackImage.MAX_COUNT` 的本地列表，并新加一行 `note_image_row` 缩略图（点某张走 `TerminalDialog.confirm` 移除）。这一页**只当编辑器、不发请求**：点发送就把文字 + 图片 uri 列表 `setResult` 回详情页。
+  - **详情页**（`activity/feedback/FeedbackDetailActivity.kt`）：原 `pickImageLauncher` / `pickedImages` / `noteImageText` / `noteImageRow` 全部删掉，改成 `noteLauncher` 收发送页结果，再走 `FeedbackImage.uploadAll` + `TerminalApi.submitFeedbackReply(data.id, text, keys)`；`res/layout/activity_feedback_detail.xml` 里旧的「附图（n/3）」行与缩略图行一并删掉。
+  - **清单**：`AndroidManifest.xml` 注册 `.activity.feedback.FeedbackStatsActivity`（`exported="false"`）；`app/src/debug/AndroidManifest.xml` 按 R8 补同名条目开 `DUMP`——**漏这一步 `DebugActivityExportTest` 会直接红**（本轮真踩到，见下）。
+  - **文案**：`res/values/strings.xml` 新增 22 条（`feedback_number` = `#%1$d`、三个页名、统计页 12 条、追加说明的空内容提示等）。
+  - **L0**：干净 worktree `outputs/worktrees/wt-fb-note` 上 `./gradlew.bat :app:assembleDebug :app:testStandardDebugUnitTest --console=plain --no-parallel --max-workers=2` → **BUILD SUCCESSFUL**；`assembleDebug` 两个 flavor 的 Debug 包均出，`testStandardDebugUnitTest` **341 套件 / 3706 用例 / 0 失败 0 错误**（新增 `FeedbackStatsTest`）。必须带 `--no-parallel --max-workers=2`：默认并行时两个 flavor 抢 daemon，会报 `Not enough memory to run compilation`（本机 32G 当时只剩 7.5G 空闲），看着像语法错其实不是。
+  - **踩到的坑**：第一轮单测红在 `DebugActivityExportTest.kt:69`——主清单里新增的非导出页面，必须在 debug 清单里也声明成 `exported="true"` + `android:permission="android.permission.DUMP"` + `tools:replace="android:exported"`，补上即绿。以后加页面别忘这一步。
+  - **未验证（L2，交人工）**：见 `docs/review/l2-pending.md` §BJ（三个数字对不对得上、分类分布合计、方屏圆屏挤不挤、发送页有没有表情按钮、选 3 张图能不能发出去，只能上手看）。
+  - **文档**：`docs/FEATURES.md` 20.4 补编号一条并改写追加说明与附图两条、新增 §20.5 反馈统计。
+
+- **26.12.05 收藏夹与缓存合集播放时单独记住循环 / 自动连播（改动，反馈 #417，用户原话「能不能把虚拟合集的循环播放设置之类的单独做一个，开了单视频循环每次歌单收藏夹听歌都忘记关循环和开连播」）**：
+  - **结论先摆清**：这不是 bug。循环与连播各只有一个全局记录位（`util/SettingsKeys.kt` 的 `PLAYER_LAST_LOOP` / `PLAYER_LAST_AUTONEXT`），点循环按钮就写一次、谁看都读同一份，所以从收藏夹点进歌单会被上一次看单视频留下的「循环开」带进去——「一个开关管所有场景」的设计缺口。
+  - **口径（用户拍板）**：只给**虚拟合集**（收藏夹 + 缓存文件夹里的合集）单独记一套；单视频、UP 主投稿队列、多 P 分集/真合集仍共用全局那一份，本次不动。
+  - **改法**：`util/SettingsKeys.kt` 新增 `PLAYER_LAST_LOOP_LIST` / `PLAYER_LAST_AUTONEXT_LIST`；`util/SharedPreferencesUtil.java` 补 `contains(key)`（用来区分「没记过」与「记过 false」，`sharedPreferences == null` 时返回 false）；`player/PlayerDefaults.kt` 新增三个纯函数 `isListScene(virtualCollection, hasLocalPlaylist)`、`resolveSceneLastUsed(globalLastUsed, listLastUsed)`、`lastUsedKey(listScene, globalKey, listKey)`；`activity/player/PlayerActivity.kt` 在 `getExtras()` 末尾按 `isVirtualCollectionMode || localPlaylist != null` 定 `isListScene`，起播初值（`:1659` / `:1672`）与两处按钮写入（`toggleAutoNext()`、循环按钮 onClick）统一走 `sceneLastUsed()` / `rememberSceneLastUsed()`——列表场景没有自己那份记录时回落全局值，所以老用户升级后第一次进合集行为不变。
+  - **设置项（用户要求「另外要单独给出设置项」）**：`player/PlayerSettingsGroups.kt` 的「播放默认值」组在「循环播放」「自动连播」之后各加一项「合集：循环播放」「合集：自动连播」，四档——跟随单视频 / 开 / 关 / 沿用上次，**默认「跟随单视频」**；`util/SettingsKeys.kt` 新增 `PLAYER_DEFAULT_MODE_FOLLOW` 与 `PLAYER_DEFAULT_LOOP_LIST` / `PLAYER_DEFAULT_AUTONEXT_LIST`；`player/PlayerDefaults.resolveSceneMode(globalMode, listMode)` 负责回落（列表那份没设或选了「跟随单视频」就用全局模式），`PlayerActivity.sceneMode()` 只在列表场景读列表键。于是没动过这两项的用户，合集行为与改造前完全一致。
+  - **文案**：`res/values/strings.xml:3360` / `:3362` 两句说明改为指向新项（「收藏夹与缓存合集另有下面的『合集：循环播放』一项，默认跟随这里」），并新增 5 条字符串（两项标题与说明、`setting_player_option_follow_single`「跟随单视频」）。
+  - **L0**：`./gradlew.bat :app:assembleDebug :app:testStandardDebugUnitTest :app:testCoexistDebugUnitTest --console=plain` → **BUILD SUCCESSFUL in 1m 52s**；standard 与 coexist 均 376 套件 / 4076 用例 / 0 失败 0 错误 0 跳过（`PlayerDefaultsTest` 新增 4 例：场景判定、列表历史优先于全局、无列表历史回落全局、键名按场景切换）。
+  - **未验证（L2，交人工）**：见 `docs/review/l2-pending.md` §BH（单视频与合集是否真的各记各的、杀进程重开是否还在，只能上手点）。
+- **26.12.05 菜单页可选入口不再与「更多」共用一枚图标（改动，用户当场指出那一项没有自己的图标）**：
+  - **根因**：`activity/MenuActivity.kt` 的 `iconFor(btn)` 是一张封闭的 `when` 表，只认 `MenuConfig` 里那 20 个 key，末尾 `else -> R.drawable.icon_menu_more`。私有侧挂进来的入口（`menuKeys()` 里多出来的 key）不在表内，于是被当成「更多」——菜单里两行同为三横线。私有侧此前也没有任何 drawable 或图标注入钩子。
+  - **改法（公共侧只加通用规则，不出现私有 key 名）**：末支改成先按命名约定找资源——`resources.getIdentifier("icon_menu_$btn", "drawable", packageName).takeIf { it != 0 } ?: R.drawable.icon_menu_more`。私有侧把自己的 `icon_menu_<key>.xml` 一起打进包即可生效；公共构建里这些资源不存在，`getIdentifier` 返回 0、照旧回退「更多」，行为与从前完全一致。命名约定写进 `docs/optional-features.md`「菜单图标的命名约定」。
+  - **顺手修掉生成器的真 bug**：`design/menu-icons/gen_android.py` 的 `convert()` 原来只读 `el.get("stroke")`、把单元素的 `stroke-width`（`gen_icons.line/rect/circle` 的 `sw` 参数）整个丢掉，于是「三柱」那枚的中间柱和两侧一样是 2.2——设计里它是 2.6。改为读 `stroke-width`、缺省继承根上的 2.2（`stroke="none"` 的纯填充另判）。重跑 20 枚后**只有 `icon_menu_bars.xml` 真有变化**，其余是 LF/CRLF 幻影。
+  - **L0**：`./gradlew.bat :app:assembleDebug` → **BUILD SUCCESSFUL in 1m 2s**（两个 flavor 的 Debug 包均出，含本地 `private/` 注入）；`aapt2 dump resources` 确认包内有该入口对应的 `icon_menu_*` 资源（`0x7f080130`），说明私有侧资源确实并进包、`getIdentifier` 能取到。`./gradlew.bat :app:testStandardDebugUnitTest` → **BUILD SUCCESSFUL in 16s**，0 失败。
+  - **L1（圆屏 466×466 wear5 模拟器，实装本轮 Debug 包）**：菜单页滚到底，`扫一扫` 行的图标已是「四角取景框 + 横向扫描光束」，与下方 `更多` 不再同形；同一屏上「缓存 / 设置 / 扫一扫 / 退出」四行图标互不相同（下载托盘 / 齿轮 / 取景框 / 方框出箭头）。素材：`outputs/tmp/menu_bottom2.png`、放大图 `outputs/tmp/menu_bottom2_2x.png`。
+  - **未验证（L2，交人工）**：见 `docs/review/l2-pending.md` §AX（亮色主题下的观感、纯文字档是否不报错、18dp 实机是否仍分得清光束与框）。
+  - **文档**：`docs/optional-features.md` 新增「菜单图标的命名约定」一段（只说约定与回退，不涉及私有实现）。
+
 - **26.12.05 经典风格卡片次要行字号回到 PR #48 之前的 11sp（bug，接上一笔 0.7 透明度；用户原话「这个没有回退」）**：
   - **根因**：PR #48 把 `res/layout/cell_video_list.xml` 的 `text_viewcount` / `text_upname` 从显式 `android:textSize="@dimen/text_caption"`（11sp）改成只剩 `android:textAppearance="@style/TextAppearance.ReBili.CardCaption"`。但八个 `Theme.ReBili.*` 都设了 `android:textViewStyle`（`values/themes.xml:51/99/196/317/438/559/680/808`），`TextViewStyle*` 里写着 `android:textSize=14sp`——解析出来后这个 14sp **压过** TextAppearance 自带的字号，这行于是按 14sp 渲染，比标题（11sp）还大。动态卡的 `cell_dynamic_video.xml:105/119` 保留着显式 `android:textSize="12sp"`，不受影响。
   - **改法**：两行各补 `android:textSize="?attr/reBiliTextSizeCardCaption"`，字号仍由主题属性决定（M3 与经典都是 11sp），不复制旧字面量；并在 `extra_text` 上方加一行注释说明「textViewStyle 的 textSize 会压过 textAppearance 自带字号」，免得以后又被删掉。
