@@ -1023,6 +1023,8 @@ public class DynamicApi {
                     JSONObject module_additional = modules.getJSONObject("module_additional");
                     String addiType = module_additional.getString("type");
                     dynamic.additional_type = addiType;
+                    // 原始 JSON 一并带出去：公开侧不认识具体类型，交给需要渲染的一方自己解析
+                    dynamic.additionalJson = module_additional.toString();
                     if (addiType.equals("ADDITIONAL_TYPE_UGC")) {
                         dynamic.major_type = "MAJOR_TYPE_ARCHIVE";
                         dynamic.major_object = analyzeVideoCard(module_additional.getJSONObject("ugc"));
@@ -1032,6 +1034,14 @@ public class DynamicApi {
                     } else Logu.v("addi", addiType);
                 } catch (JSONException e) {
                     Logu.d("DynamicRetry", "附加模块解析异常: " + e.getMessage());
+                }
+            } else if (modules.has("module_dynamic") && !modules.isNull("module_dynamic")) {
+                // 有的动态不带 module_additional，附加模块挂在 module_dynamic.additional 里；
+                // 公开侧同样只认类型与原始 JSON，具体内容交给需要渲染的一方自己解析
+                JSONObject additional = modules.getJSONObject("module_dynamic").optJSONObject("additional");
+                if (additional != null) {
+                    dynamic.additional_type = additional.optString("type");
+                    dynamic.additionalJson = additional.toString();
                 }
             }
         }

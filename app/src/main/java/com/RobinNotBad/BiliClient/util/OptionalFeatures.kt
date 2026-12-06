@@ -622,4 +622,89 @@ object OptionalFeatures {
     } catch (e: Throwable) {
         null
     }
+
+    /**
+     * 动态卡片里的「附加卡片」扩展位。
+     *
+     * 公开侧不解释附加模块的内容，只把原始 JSON 交给私有侧；私有侧渲染成功返回 true，
+     * 卡片据此决定附加区域是否可见。公开构建里恒为 false，附加区域的显隐规则与从前一致。
+     *
+     * @param container     卡片里的附加区域容器（竖向 LinearLayout）
+     * @param dynamicId     这条动态的 id（字符串形式，服务端按字符串收）
+     * @param additionalJson 附加模块的原始 JSON；为空表示这条动态没有附加卡片
+     */
+    fun attachDynamicAdditionalCard(
+        container: ViewGroup,
+        dynamicId: String,
+        additionalJson: String?
+    ): Boolean = try {
+        holder?.getMethod(
+            "attachDynamicAdditionalCard",
+            ViewGroup::class.java, String::class.java, String::class.java
+        )?.invoke(null, container, dynamicId, additionalJson) as? Boolean ?: false
+    } catch (e: Throwable) {
+        // 私有功能异常绝不能影响动态列表正常显示
+        Logu.w("OptionalFeatures", "attachDynamicAdditionalCard failed: " + e.message)
+        false
+    }
+
+    /**
+     * 动态详情页底部的扩展入口。
+     *
+     * 公开构建里什么也不挂（容器保持空、不占高度）；私有侧挂上自己的入口后返回 true。
+     *
+     * @param title 这条动态**自己的**标题（下游页面拿它当首屏摘要）。调用方从当前渲染的那条
+     *              动态上取；不要在详情页里按 id 反查视图——同一页里还挂着动态卡、正文片段等
+     *              带同一 id 的控件，反查命中上一条是常事（26.12.05 的「直播标题跑到抽奖页」）。
+     */
+    fun attachDynamicDetailFooter(
+        container: ViewGroup,
+        dynamicId: String,
+        title: String?
+    ): Boolean = try {
+        val target = holder
+        if (target == null) {
+            false
+        } else {
+            // 三参版本是当前挂点；旧的私有源码只有两参，退回去调它（标题由它自己想办法）
+            val withTitle = try {
+                target.getMethod(
+                    "attachDynamicDetailFooter",
+                    ViewGroup::class.java, String::class.java, String::class.java
+                )
+            } catch (e: NoSuchMethodException) {
+                null
+            }
+            if (withTitle != null) {
+                withTitle.invoke(null, container, dynamicId, title ?: "") as? Boolean ?: false
+            } else {
+                target.getMethod("attachDynamicDetailFooter", ViewGroup::class.java, String::class.java)
+                    .invoke(null, container, dynamicId) as? Boolean ?: false
+            }
+        }
+    } catch (e: Throwable) {
+        Logu.w("OptionalFeatures", "attachDynamicDetailFooter failed: " + e.message)
+        false
+    }
+
+    /**
+     * 正文里「链接卡片段落」的扩展位。
+     *
+     * 公开侧不解释卡片内容，只把原始 JSON 交给私有侧；私有侧把它画成卡片后返回 true，
+     * 适配器据此收起那一行占位文字。公开构建里恒为 false，段落照旧显示成一行文字。
+     *
+     * @param container    段落里的卡片容器（竖向 LinearLayout）
+     * @param opusId       这篇正文所属的动态 id（字符串形式，服务端按字符串收）
+     * @param linkCardJson 链接卡片 card 对象的原始 JSON；为空表示没有卡片
+     */
+    fun attachOpusLinkCard(container: ViewGroup, opusId: String, linkCardJson: String?): Boolean = try {
+        holder?.getMethod(
+            "attachOpusLinkCard",
+            ViewGroup::class.java, String::class.java, String::class.java
+        )?.invoke(null, container, opusId, linkCardJson) as? Boolean ?: false
+    } catch (e: Throwable) {
+        // 私有功能异常绝不能影响正文正常显示
+        Logu.w("OptionalFeatures", "attachOpusLinkCard failed: " + e.message)
+        false
+    }
 }

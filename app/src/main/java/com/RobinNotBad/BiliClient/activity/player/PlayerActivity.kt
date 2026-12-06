@@ -3023,6 +3023,10 @@ class PlayerActivity : Activity(), IMediaPlayer.OnPreparedListener, OptionalFeat
                 updateMediaSessionPlaybackState()
             }
             MsgUtil.showMsg(getString(R.string.player_sleep_timer_fired))
+            // 到点后的去向与上游一致：听视频只暂停、播放队列留着（睡着后再点开继续还在原处）；
+            // 看视频则直接离开播放页——否则人已经睡了，屏幕还停在播放器上耗电。
+            // finish() 内部会先 pause 再上报进度，锁定期间被拦下时也已经停声。
+            if (!isAudioOnlyMode) finish()
         }
         sleepTimerRunnable = task
         mainHandler?.postDelayed(task, minutes * 60_000L)
@@ -3335,9 +3339,13 @@ class PlayerActivity : Activity(), IMediaPlayer.OnPreparedListener, OptionalFeat
     }
 
     /**
-     * 原生库不可用时的统一降级：提示 + 退出播放页。
+     * 原生库不可用时的统一降级：提示 + 尽量把视频交给外部播放器 + 退出播放页。
      *
-     * 本项目没有系统播放器回落能力（ijk 是唯一内核），所以不做"降级播放"，只做可靠退出。
+     * 内部内核（ijk）是本项目唯一的播放内核，装到「只带 32 位播放器组件」的包里必然失败
+     * （判据见 [PlayerCompatPolicy.shouldUsePlatformMediaPlayer]）。这时比「只报错就退出」更好的
+     * 做法是把已经取到的直链交给用户自己选好的外部播放器（MTV / 凉腕），视频至少还能看；
+     * 没选外部播放器（用的是内置、或在选择页）才退回纯退出。
+     *
      * 诊断信息（ABI、库目录、每个 .so 的存在/可读/大小）已由 [IjkNativeLibs] 写日志并按需上报。
      *
      * 提示用 Toast 而不是 `MsgUtil.showMsgLong`：SnackEvent 走 EventBus sticky，而本页在
@@ -3347,8 +3355,39 @@ class PlayerActivity : Activity(), IMediaPlayer.OnPreparedListener, OptionalFeat
      */
     private fun bailOnNativeFailure() {
         Logu.e("PlayerActivity", "原生播放库不可用，无法创建播放器，退出播放页")
-        MsgUtil.toastLong(IjkNativeLibs.failureText(this))
+        val failure = IjkNativeLibs.failureText(this)
+        // 外部播放器只在用户确实选了外部播放器时才有出口：内置内核失败还按"内置"去跳会原地打转。
+        // 直链还没取到就没有可交出去的东西，直接走纯退出。
+        val external = if (video_url.isNullOrEmpty()) null
+        else runCatching { PlayerApi.buildExternalPlayerIntent(buildFallbackPlayerData()) }.getOrNull()
+        if (external != null) {
+            MsgUtil.toastLong(failure + "\n" + getString(R.string.msg_player_native_failed_external))
+            startActivity(external)
+            finish()
+            return
+        }
+        MsgUtil.toastLong(failure)
         finish()
+    }
+
+    /**
+     * 失败降级用的最小 PlayerData：外部播放器只认直链、标题、进度这几项。
+     *
+     * 播放页没有留着原始的 PlayerData（各入口都是取完字段就丢），这里按字段重建一份，
+     * 只为把已取到的流交给外部播放器，不代表完整播放上下文。
+     */
+    private fun buildFallbackPlayerData(): PlayerData {
+        val data = PlayerData()
+        data.aid = aid
+        data.cid = cid
+        data.title = playerTitleRaw
+        data.mid = mid
+        data.uploaderMid = uploaderMid
+        data.qn = currentQuality
+        data.videoUrl = video_url
+        data.danmakuUrl = danmaku_url
+        data.progress = video_now
+        return data
     }
 
     private fun setDisplay() {
@@ -5400,6 +5439,8 @@ class PlayerActivity : Activity(), IMediaPlayer.OnPreparedListener, OptionalFeat
 
         text_volume.visibility = View.VISIBLE
         text_volume.text = UiText.fmt(UiText.of("音量：%1\$s%%"), show)
+        // 听视频模式下提示要让开卡片（反馈 #426）
+        applyVolumeHintOffset()
 
         text_volume.removeCallbacks(hideVolume)
         text_volume.postDelayed(hideVolume, 3000)
@@ -7651,6 +7692,8 @@ class PlayerActivity : Activity(), IMediaPlayer.OnPreparedListener, OptionalFeat
     private fun setPlayerTitle(raw: String?) {
         playerTitleRaw = raw.orEmpty()
         renderPlayerTitle()
+        // 换条时顶栏标题会变，听视频卡片的曲目名得跟着换（反馈 #423）
+        refreshAudioOnlyCard()
     }
 
     /**
@@ -8298,10 +8341,7 @@ class PlayerActivity : Activity(), IMediaPlayer.OnPreparedListener, OptionalFeat
                 layout_video.visibility = View.GONE
                 layout_audio_only.visibility = View.VISIBLE
                 mDanmakuView?.setVisibility(View.GONE)
-                if (text_audio_title != null) {
-                    val title = playerTitleRaw
-                    text_audio_title.text = if (title.isEmpty()) UiText.of("听视频模式") else title
-                }
+                refreshAudioOnlyCard()
             } else {
                 text_speed.visibility = View.VISIBLE
                 updateDebugButtonVisibility()
@@ -8310,9 +8350,74 @@ class PlayerActivity : Activity(), IMediaPlayer.OnPreparedListener, OptionalFeat
                 layout_audio_only.visibility = View.GONE
                 if (mDanmakuView != null && isDanmakuVisible) mDanmakuView!!.setVisibility(View.VISIBLE)
             }
+            // 卡片出现/消失都要重算音量提示的位置（反馈 #426）
+            applyVolumeHintOffset()
             // 听视频模式会把 layout_video 设成 GONE（此时捏合必然被监听器忽略），状态变化留一条
             zoomDiagTraceState("audio_only")
         }
+    }
+
+    /**
+     * 刷新「听视频」卡片的曲目名与出处（控制台反馈 #423）。
+     *
+     * 卡片原先只画 [playerTitleRaw]：缓存文件夹起播时它是「文件夹（虚拟合集）」，而 [updateAudioOnlyUI]
+     * 只在模式切换时调，同模式内换条根本不会重画，于是名字一直停在文件夹名上。合集语境里曲目名在
+     * [pagenames]（缓存文件夹与收藏夹虚拟合集都是这个形状），换条前 [currentPageIndex] 已写好。
+     *
+     * 副标题补出处：缓存文件夹传进来的 [rootTitle] 是**纯文件夹名**（见 LocalListActivity 的
+     * `local_playlist_title`），要自己拼「（虚拟合集）」；收藏夹入口的 [rootTitle] 本来就带这个后缀，
+     * 直接用，免得画成「xx（虚拟合集）（虚拟合集）」。
+     */
+    private fun refreshAudioOnlyCard() {
+        if (!this::text_audio_title.isInitialized) return
+        val inCollection = localPlaylist != null || isVirtualCollectionMode
+        val track = if (inCollection) {
+            pagenames?.getOrNull(currentPageIndex)?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        val title = (track ?: playerTitleRaw).takeIf { it.isNotBlank() }
+        text_audio_title.text = if (title == null) UiText.of("听视频模式") else title
+        val source = if (inCollection) rootTitle?.takeIf { it.isNotBlank() } else null
+        text_audio_subtitle.text = when {
+            source == null -> getString(R.string.text_activityplayer_08)
+            localPlaylist != null -> getString(R.string.uitext_locallistactivity_035, source)
+            else -> source
+        }
+    }
+
+    /**
+     * 纯音频模式下把系统音量提示挪到「听视频」卡片下方（控制台反馈 #426）。
+     *
+     * 提示 `text_volume` 是 `layout_centerInParent`，正好压在卡片中间那行副标题上，两者叠着读不出来。
+     * 用户口径是卡片继续居中、只把提示下移，所以提示跟着卡片底边走：卡片半高 + 8dp 间距 + 提示半高。
+     * 卡片刚被设成 VISIBLE 时还没量出高度，等一帧后再算；非纯音频模式归零，视频画面上的提示仍在正中。
+     */
+    private fun applyVolumeHintOffset() {
+        if (!this::text_volume.isInitialized) return
+        val hint = text_volume
+        if (!isAudioOnlyMode) {
+            hint.translationY = 0f
+            return
+        }
+        val card = findViewById<View>(R.id.audio_only_card) ?: return
+        val density = resources.displayMetrics.density
+        val gap = 8f * density
+        val fallbackCardHalf = 36f * density
+        val fallbackHintHalf = 10f * density
+        val parent = hint.parent as? View
+        // 别让提示掉进底部控制条：最远到屏幕半高再收 56dp
+        val maxOffset = if (parent != null && parent.height > 0) {
+            (parent.height / 2f - 56f * density).coerceAtLeast(0f)
+        } else {
+            fallbackCardHalf + gap + fallbackHintHalf
+        }
+        val place = {
+            val cardHalf = if (card.height > 0) card.height / 2f else fallbackCardHalf
+            val hintHalf = if (hint.height > 0) hint.height / 2f else fallbackHintHalf
+            hint.translationY = (cardHalf + gap + hintHalf).coerceAtMost(maxOffset)
+        }
+        if (card.height > 0) place() else card.post { place() }
     }
 
     override fun onStart() {
