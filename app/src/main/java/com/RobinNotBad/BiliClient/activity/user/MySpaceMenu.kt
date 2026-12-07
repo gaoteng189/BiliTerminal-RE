@@ -3,6 +3,7 @@ package com.RobinNotBad.BiliClient.activity.user
 import com.RobinNotBad.BiliClient.util.UiText
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import com.RobinNotBad.BiliClient.R
 import com.RobinNotBad.BiliClient.activity.user.favorite.FavoriteFolderListActivity
@@ -27,6 +28,8 @@ object MySpaceMenu {
         Item("subscription", R.drawable.icon_folder, UiText.of("订阅")),
         Item("bangumi", R.drawable.icon_bangumi, UiText.of("追番列表")),
         Item("history", R.drawable.icon_history, UiText.of("历史记录")),
+        // 观看报告（26.12.06）：数据全在本机算，入口紧跟「历史记录」
+        Item("watch_report", R.drawable.icon_menu_bars, UiText.of("观看报告")),
         Item("creative", R.drawable.icon_creative_center, UiText.of("创作中心")),
         Item("vip", R.drawable.icon_info, UiText.of("大会员")),
         Item("login_record", R.drawable.icon_time, UiText.of("登录记录")),
@@ -38,6 +41,16 @@ object MySpaceMenu {
     private val BY_KEY: Map<String, Item> = ITEMS.associateBy { it.key }
 
     fun itemOf(key: String): Item? = BY_KEY[key]
+
+    /**
+     * 取某个入口的图标：私有构建里若带了 `icon_myspace_<key>` 就用它，
+     * 否则回退到 [Item.iconRes]（公开仓库里的那套）。
+     *
+     * 这样公开构建不依赖私有资源，缺私有功能时图标也不会空。
+     */
+    fun iconOf(context: Context, item: Item): Int =
+        context.resources.getIdentifier("icon_myspace_${item.key}", "drawable", context.packageName)
+            .takeIf { it != 0 } ?: item.iconRes
 
     fun labelOf(key: String): String = BY_KEY[key]?.label ?: key
 
@@ -55,6 +68,7 @@ object MySpaceMenu {
             "subscription" -> activity.startActivity(Intent(activity, SubscriptionListActivity::class.java))
             "bangumi" -> activity.startActivity(Intent(activity, FollowingBangumisActivity::class.java))
             "history" -> activity.startActivity(Intent(activity, HistoryActivity::class.java))
+            "watch_report" -> activity.startActivity(Intent(activity, WatchReportActivity::class.java))
             "creative" -> activity.startActivity(Intent(activity, CreativeCenterActivity::class.java))
             "vip" -> activity.startActivity(Intent(activity, VipActivity::class.java))
             "login_record" -> activity.startActivity(Intent(activity, LoginRecordActivity::class.java))

@@ -268,6 +268,8 @@ object SettingsKeys {
     const val DEV_PLAYER_ROTATE_SOFTWARE = "dev_player_rotate_software"
     const val PLAYER_SHOW_VIEWPOINTS = "player_show_viewpoints"
     const val PLAYER_INTERACTION_DEBUG = "player_interaction_debug"
+    /** 4.x 纹理线性过滤偏置（见 player/TextureFilterPolicy）；默认关。 */
+    const val PLAYER_TEXTURE_LINEAR_FILTER = "player_texture_linear_filter"
     /** 实验性新版播放界面；默认关闭，普通与短视频播放器共用。 */
     const val PLAYER_UI_NEW = "player_ui_new"
     /** 新版播放器在控件隐藏时保留细进度线。 */
@@ -365,6 +367,14 @@ object SettingsKeys {
     /** 旧「洗脑循环」开关；已被 [PLAYER_DEFAULT_LOOP] 取代，仅用于迁移默认模式。 */
     const val PLAYER_LOOP = "player_loop"
     const val PLAYER_BACKGROUND = "player_background"
+    /**
+     * 「后台播放通知」开关（控制台反馈 #241）。
+     *
+     * 关掉后不再挂退到后台时的常驻通知条（前台服务与播放页的媒体控件通知两条都算），
+     * 前台服务随之起不来、后台保活一起关，退到后台即暂停。默认开。决策见
+     * `util/PlaybackNotificationPolicy.kt`。
+     */
+    const val PLAYBACK_NOTIFICATION = "playback_notification"
     /** 旧「默认横屏」开关；已被 [PLAYER_DEFAULT_ORIENTATION] 取代，仅用于迁移默认方向。 */
     const val PLAYER_AUTOLANDSCAPE = "player_autolandscape"
     const val PLAYER_FROM_LAST = "player_from_last"

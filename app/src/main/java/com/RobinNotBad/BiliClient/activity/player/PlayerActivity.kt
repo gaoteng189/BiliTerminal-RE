@@ -113,6 +113,7 @@ import com.RobinNotBad.BiliClient.player.IjkNativeLibs
 import com.RobinNotBad.BiliClient.player.PlayerDefaults
 import com.RobinNotBad.BiliClient.player.PlayerErrorPolicy
 import com.RobinNotBad.BiliClient.player.PlayerDisplayModePolicy
+import com.RobinNotBad.BiliClient.player.TextureFilterPolicy
 import com.RobinNotBad.BiliClient.player.PlayerButtonSlots
 import com.RobinNotBad.BiliClient.player.PlayerButtons
 import com.RobinNotBad.BiliClient.player.PlayerCardChromePolicy
@@ -161,6 +162,7 @@ import com.RobinNotBad.BiliClient.util.MsgUtil
 import com.RobinNotBad.BiliClient.util.NetWorkUtil
 import com.RobinNotBad.BiliClient.util.NetworkPlaybackQuality
 import com.RobinNotBad.BiliClient.util.OptionalFeatures
+import com.RobinNotBad.BiliClient.util.PlaybackNotificationPolicy
 import com.RobinNotBad.BiliClient.ui.appearance.ColorScheme
 import com.RobinNotBad.BiliClient.ui.appearance.ImmersiveMode
 import com.RobinNotBad.BiliClient.ui.appearance.ThemeAttrs
@@ -170,6 +172,7 @@ import com.RobinNotBad.BiliClient.util.StringUtil
 import com.RobinNotBad.BiliClient.util.TerminalDialog
 import com.RobinNotBad.BiliClient.util.ToolsUtil
 import com.RobinNotBad.BiliClient.util.VideoMetaManager
+import com.RobinNotBad.BiliClient.util.watch.WatchLogStore
 import com.RobinNotBad.BiliClient.util.view.CardScrimLayout
 import com.RobinNotBad.BiliClient.util.view.EditorEnterKeyGuard
 import com.google.android.material.snackbar.Snackbar
@@ -3640,7 +3643,7 @@ class PlayerActivity : Activity(), IMediaPlayer.OnPreparedListener, OptionalFeat
                     // 弹幕也还在按片尾对轴。
                     markSeekTarget(0L)
                     ijkPlayer!!.seekTo(0)
-                    if (hasDanmaku && mDanmakuView != null) mDanmakuView!!.seekTo(0L)
+                    if (hasDanmaku && mDanmakuView != null) seekDanmakuTo(0L)
                     ijkPlayer!!.start()
                     return@setOnCompletionListener
                 }
@@ -3661,7 +3664,7 @@ class PlayerActivity : Activity(), IMediaPlayer.OnPreparedListener, OptionalFeat
                 // 同 REPEAT_ONE：不更新 video_now 会把这条重播记成一次假「位置回跳」。
                 markSeekTarget(0L)
                 ijkPlayer!!.seekTo(0)
-                if (hasDanmaku && mDanmakuView != null) mDanmakuView!!.seekTo(0L)
+                if (hasDanmaku && mDanmakuView != null) seekDanmakuTo(0L)
                 ijkPlayer!!.start()
             } else if (auto_next_enabled && hasMultiplePages() && currentPageIndex < pagenames!!.size - 1) {
                 switchToPage(currentPageIndex + 1)
@@ -4184,7 +4187,6 @@ class PlayerActivity : Activity(), IMediaPlayer.OnPreparedListener, OptionalFeat
     private fun maybeReportProgress() {
         if (destroyed || !isPrepared || !isPlaying || isSeeking) return
         if (!isOnlineVideo || isLiveMode) return
-        if (!canReportProgress()) return
         // 位置没走够就不报。初值 -1 意味着开播/切P后播满一个上报间隔才首报
         if (Math.abs(video_now.toLong() - lastReportedProgressMs) < progressReportIntervalMs) return
         val progressSec = video_now / 1000L
@@ -4193,6 +4195,10 @@ class PlayerActivity : Activity(), IMediaPlayer.OnPreparedListener, OptionalFeat
         if (progressSec <= 0) return
         lastReportedProgressMs = video_now.toLong()
         lastReportedProgressSec = progressSec
+        // 观看报告是纯本机统计，**不依赖登录态**，所以放在登录检查之前记
+        recordLocalWatchNow(progressSec, flush = false)
+        // 往服务端报进度才需要登录：没有 csrf 的请求发了也是白费（见 HistoryApi 的注释）
+        if (!canReportProgress()) return
         sendProgressReport(progressSec, UiText.of("周期上报"))
     }
 
@@ -4276,7 +4282,6 @@ class PlayerActivity : Activity(), IMediaPlayer.OnPreparedListener, OptionalFeat
      */
     private fun reportProgressNow(force: Boolean, reason: String): Boolean {
         if (destroyed || !isOnlineVideo || isLiveMode) return false
-        if (!canReportProgress()) return false
         // 取内存里的 video_now，而不是 ijkPlayer.currentPosition：后者是取原生锁的 JNI 调用，
         // seek/缓冲期间可能长时间不返回，放在退出路径上就是 ANR。
         // video_now 由 progressChange 每 250ms 刷新，差半秒对进度上报无影响。
@@ -4300,6 +4305,10 @@ class PlayerActivity : Activity(), IMediaPlayer.OnPreparedListener, OptionalFeat
 
         lastReportedProgressMs = video_now.toLong()
         lastReportedProgressSec = progressSec
+        // 观看报告是纯本机统计，不依赖登录态：退出 / 暂停 / 切P 这拍立刻落盘
+        recordLocalWatchNow(progressSec, flush = true)
+        // 往服务端报进度才需要登录
+        if (!canReportProgress()) return false
         // 每集独立进度：本地同步记一份（不依赖网络结果），服务端写失败/离线时仍能续播
         if (epid != 0L && !isLiveMode) {
             BangumiProgressStore.remember(
@@ -4370,6 +4379,50 @@ class PlayerActivity : Activity(), IMediaPlayer.OnPreparedListener, OptionalFeat
                 } else {
                     Logu.d("进度上报", "仍失败（第 " + progressReportFailCount + " 次）：" + e.message)
                 }
+            }
+        }
+    }
+
+    /**
+     * 把这一次进度写进「观看报告」的本地会话日志（26.12.06 新增）。
+     *
+     * <h3>为什么单独一个入口，而不是塞进 sendProgressReport</h3>
+     * [sendProgressReport] 只在**登录后**才会被调用（没有 csrf 的请求发了也是白费），
+     * 而观看报告是纯本机统计，未登录也该记。所以这里由 [maybeReportProgress] /
+     * [reportProgressNow] 在登录检查**之前**调用。
+     *
+     * <h3>线程</h3>
+     * 调用方都在主线程，这里只做字段快照，真正的读写 SharedPreferences 丢给
+     * [CenterThreadPool]（AGENTS.md：网络与耗时操作不许压主线程）。
+     *
+     * @param flush true 表示立刻落盘（退出 / 暂停 / 切 P 那几拍）；周期上报传 false，
+     *              由 [WatchLogStore] 自己按 60 秒节流，免得每 15 秒重写一份 JSON
+     */
+    private fun recordLocalWatchNow(progressSec: Long, flush: Boolean) {
+        // 这些字段都是主线程状态，必须在切线程前抓好快照：切 P / 退出时它们可能已经被改掉
+        val atMs = System.currentTimeMillis()
+        val itemAid = aid
+        val itemBvid = bvid
+        val itemTitle = playerTitleRaw
+        val itemUpMid = uploaderMid
+        val pgc = isPgcPlayback()
+        val durationSeconds = video_all / 1000L
+        CenterThreadPool.run {
+            // 统计失败绝不能影响播放与进度上报：吞掉所有异常，只记一条 warn
+            try {
+                WatchLogStore.record(
+                    atMs = atMs,
+                    aid = itemAid,
+                    bvid = itemBvid,
+                    title = itemTitle,
+                    upMid = itemUpMid,
+                    pgc = pgc,
+                    durationSeconds = durationSeconds,
+                    positionSeconds = progressSec,
+                    flush = flush
+                )
+            } catch (e: Exception) {
+                Logu.w("观看记录", "写本地观看记录失败：" + e.message)
             }
         }
     }
@@ -5014,13 +5067,13 @@ class PlayerActivity : Activity(), IMediaPlayer.OnPreparedListener, OptionalFeat
                     if (!questionShown) {
                         markSeekTarget(0L)
                         ijkPlayer!!.seekTo(0)
-                        if (hasDanmaku && mDanmakuView != null) mDanmakuView!!.seekTo(0L)
+                        if (hasDanmaku && mDanmakuView != null) seekDanmakuTo(0L)
                         Logu.v("播完重播")
                     }
                 } else {
                     markSeekTarget(0L)
                     ijkPlayer!!.seekTo(0)
-                    if (hasDanmaku && mDanmakuView != null) mDanmakuView!!.seekTo(0L)
+                    if (hasDanmaku && mDanmakuView != null) seekDanmakuTo(0L)
                     Logu.v("播完重播")
                 }
             }
@@ -5655,6 +5708,40 @@ class PlayerActivity : Activity(), IMediaPlayer.OnPreparedListener, OptionalFeat
             Build.VERSION.SDK_INT
         )
 
+    /**
+     * 给 TextureView 的画面加一个万分之一缩放的偏置（4.x 最近邻采样对策，见 [TextureFilterPolicy]）。
+     *
+     * 开关在设置页「播放器兼容 → 纹理线性过滤」，回播放页 onResume 重放一次即生效；
+     * 关掉时把变换清回空，避免残留裁边。
+     *
+     * 可以整体覆盖纹理变换：软件旋屏转的是根布局（applySoftwareRotationLayout 里对纹理只 postRotate(0f)），
+     * 纹理这一层本来就没有别的变换要保留。调用顺序也必须排在本类几何重排之后
+     * （onResume 里排在 reapplyVideoGeometry 后面），否则会被那一轮重排里的空旋转冲掉。
+     */
+    private fun applyTextureFilterBias() {
+        val view = textureView ?: return
+        val scale = TextureFilterPolicy.scaleFactor(
+            SharedPreferencesUtil.getBoolean(
+                SettingsKeys.PLAYER_TEXTURE_LINEAR_FILTER,
+                TextureFilterPolicy.defaultEnabled(Build.VERSION.SDK_INT)
+            ),
+            Build.VERSION.SDK_INT,
+            true
+        )
+        if (scale == 1f) {
+            // setTransform(null) = 不做任何变换
+            view.setTransform(null)
+            return
+        }
+        val w = view.width.toFloat()
+        val h = view.height.toFloat()
+        val matrix = Matrix()
+        if (w > 0f && h > 0f) matrix.setScale(scale, scale, w / 2f, h / 2f)
+        else matrix.setScale(scale, scale)
+        view.setTransform(matrix)
+        Logu.v("texturefilter", "4.x 纹理过滤偏置: scale=" + scale + ", 画面 " + w + "x" + h)
+    }
+
     private fun softwareRotate() {
         refreshScreenMetrics(swapIfSoftwareLandscape = true)
 
@@ -6226,16 +6313,28 @@ class PlayerActivity : Activity(), IMediaPlayer.OnPreparedListener, OptionalFeat
         // 本地视频的续播位置只存在磁盘上，切后台是"可能回不来"的第一个时点，先落一次
         saveLocalProgressNow("切后台")
         savePlaySessionNow("切后台")
-        if (!SharedPreferencesUtil.getBoolean("player_background", false)) {
-            playerPause()
-        } else if (!isFinishing && isPrepared && !finishWatching && isPlaying) {
-            // 开了"后台/熄屏继续播放"：交给前台服务保活，同时挂出通知栏遥控。
-            // 起前台服务放在 onPause 是刻意的——此时应用还有可见界面，落在 Android 12
-            // 后台启动限制的豁免范围内；退到完全后台后再起会被平台直接拒绝。
-            // 暂停态不必起服务：没有声音要保活，通知也无事可报；若起了，onResume 会立刻
-            // PlaybackService.stop 掉，等于白起白停一次（还闪一下通知）。
-            PlaybackService.start(this, this)
+        // 退后台怎么处理交给 PlaybackNotificationPolicy：后台播放开关关着、或者通知开关关着都按暂停；
+        // 只有「继续播放」且已就绪、正在播、不在收尾时才起前台服务保活。
+        when (PlaybackNotificationPolicy.decideOnPause(
+            backgroundPlaybackEnabled = SharedPreferencesUtil.getBoolean(SettingsKeys.PLAYER_BACKGROUND, false),
+            notificationEnabled = playbackNotificationEnabled(),
+            canKeepAlive = !isFinishing && isPrepared && !finishWatching && isPlaying
+        )) {
+            PlaybackNotificationPolicy.BackgroundAction.PAUSE -> playerPause()
+            PlaybackNotificationPolicy.BackgroundAction.KEEP_ALIVE -> {
+                // 开了"后台/熄屏继续播放"：交给前台服务保活，同时挂出通知栏遥控。
+                // 起前台服务放在 onPause 是刻意的——此时应用还有可见界面，落在 Android 12
+                // 后台启动限制的豁免范围内；退到完全后台后再起会被平台直接拒绝。
+                // 暂停态不必起服务：没有声音要保活，通知也无事可报；若起了，onResume 会立刻
+                // PlaybackService.stop 掉，等于白起白停一次（还闪一下通知）。
+                PlaybackService.start(this, this)
+            }
+            // 本来就没在播、或正在收尾：不额外多停一次，交给原来的时序收尾
+            PlaybackNotificationPolicy.BackgroundAction.KEEP -> Unit
         }
+        // 开关关着时把播放页的媒体控件通知一并撤掉：从设置页关掉再直接按 Home 的话，
+        // onResume 那条补撤路径不会经过，通知会留下来指着已暂停的会话
+        if (!playbackNotificationEnabled()) cancelMediaControlNotification()
     }
 
     override fun onResume() {
@@ -6246,6 +6345,8 @@ class PlayerActivity : Activity(), IMediaPlayer.OnPreparedListener, OptionalFeat
         ImmersiveMode.apply(this)
         // 回到前台后通知栏遥控没有存在意义，服务持有的弱引用也不再需要
         PlaybackService.stop(this)
+        // 「后台播放通知」开关可能刚在设置页里被改过：改了才补挂/撤掉媒体控件通知
+        syncPlaybackNotificationSetting()
         // 设置页里改完「字幕字号大小」返回播放页立即生效。
         // findview() 在异步 inflate 回调里才跑，onResume 可能先到，必须判初始化。
         if (::text_subtitle.isInitialized) applySubtitleTextSize()
@@ -6259,6 +6360,8 @@ class PlayerActivity : Activity(), IMediaPlayer.OnPreparedListener, OptionalFeat
         // 窗口几何也可能已经变了，而画面区域是手算出来的（不随布局自适应），不重算就会歪。
         // 只重排布局，不动播放状态——后台播放、MediaSession、切清晰度都不受影响。
         reapplyVideoGeometry()
+        // 设置页里改完「纹理线性过滤」返回播放页立即生效（4.x 的最近邻偏置）
+        applyTextureFilterBias()
     }
 
     override fun onStop() {
@@ -6606,6 +6709,11 @@ class PlayerActivity : Activity(), IMediaPlayer.OnPreparedListener, OptionalFeat
      * 进度由 PlaybackState 提供，通知上不放进度条。
      */
     private fun postMediaControlNotification() {
+        if (!playbackNotificationEnabled()) {
+            // 开关关掉了（反馈 #241）：连在播的旧通知一起撤掉，别让用户关完还看到一条
+            cancelMediaControlNotification()
+            return
+        }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return
         val session = mediaSessionOrNull() as? MediaSession ?: return
         val notifyManager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
@@ -6639,6 +6747,43 @@ class PlayerActivity : Activity(), IMediaPlayer.OnPreparedListener, OptionalFeat
             Logu.e("媒体通知", e.message ?: "挂媒体控件通知失败")
         }
     }
+
+    /** 撤掉播放页的媒体控件通知（开关关掉时用，页面销毁那条走 onDestroy 自己的分支）。 */
+    private fun cancelMediaControlNotification() {
+        (getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)
+            ?.cancel(NOTIFY_ID_MEDIA_CONTROL)
+    }
+
+    /** 本页上一次应用到的「后台播放通知」开关值；null 表示还没处理过。 */
+    private var appliedNotificationEnabled: Boolean? = null
+
+    /**
+     * 设置页里可能刚改过「后台播放通知」开关，回到前台时按新值补挂或撤掉媒体控件通知。
+     * 只在与上次应用值不同时才动手：元数据没变时 [updateMediaSessionMetadata] 不会再发通知，
+     * 但也别每次 onResume 都重发一遍。
+     */
+    private fun syncPlaybackNotificationSetting() {
+        val enabled = playbackNotificationEnabled()
+        if (appliedNotificationEnabled == enabled) return
+        appliedNotificationEnabled = enabled
+        if (enabled) {
+            if (videoTitle != null) postMediaControlNotification()
+        } else {
+            cancelMediaControlNotification()
+        }
+    }
+
+    /**
+     * 「后台播放通知」开关（控制台反馈 #241），默认开。
+     *
+     * 关掉后：退后台不再起前台服务保活（也就没有那条「后台播放」通知），播放页的媒体控件
+     * 通知也不挂，退到后台即暂停。判定规则与默认值在 [PlaybackNotificationPolicy]。
+     */
+    private fun playbackNotificationEnabled(): Boolean =
+        SharedPreferencesUtil.getBoolean(
+            SettingsKeys.PLAYBACK_NOTIFICATION,
+            PlaybackNotificationPolicy.DEFAULT_ENABLED
+        )
 
     /**
      * 拖动预览的缩略图数据由 `PlayerNewUiController` 持有（它要按当前位置换格子）。
@@ -6782,6 +6927,9 @@ class PlayerActivity : Activity(), IMediaPlayer.OnPreparedListener, OptionalFeat
             textureView = TextureView(this)
             binder.bindTextureView(textureView!!)
             layout_video.addView(textureView, params)
+            // 4.x 的纹理最近邻偏置（见 TextureFilterPolicy）：此刻还没量出宽高，
+            // 先按左上角放大，onResume 里会按真实尺寸再绕中心重放一次。
+            applyTextureFilterBias()
         } else {
             surfaceView = SurfaceView(this)
             binder.bindSurfaceView(surfaceView!!)
@@ -7094,7 +7242,7 @@ class PlayerActivity : Activity(), IMediaPlayer.OnPreparedListener, OptionalFeat
                 }
             }
         }, SEEK_LANDING_CHECK_MS)
-        if (hasDanmaku && mDanmakuView != null) mDanmakuView!!.seekTo(position)
+        if (hasDanmaku && mDanmakuView != null) seekDanmakuTo(position)
         // #143：跳转之后弹幕必须按新位置重新对轴。
         // - 跨段（片头 → 片尾这种）：只「补缺段」不够，DFM 的绘制子集与缓存窗口还钉在旧位置，
         //   补进来的段进不了当前窗口，用户看到的就是「跳过去之后弹幕明显变少」——整体重建；
@@ -8068,6 +8216,31 @@ class PlayerActivity : Activity(), IMediaPlayer.OnPreparedListener, OptionalFeat
             }
         }
         return false
+    }
+
+    /**
+     * 弹幕视图 seek 的唯一入口。
+     *
+     * 不要直接调 `mDanmakuView.seekTo(...)`：DFM 把 seek 转成渲染线程（HandlerThread）上的
+     * SEEK_POS 消息，`DrawTask.seek` 里要取 `Danmakus.last()` 做时间对轴；弹幕还没灌进来时
+     * 那次取尾元素抛 `java.util.NoSuchElementException`（线上崩溃：`Danmakus.last` ←
+     * `DrawTask.seek` ← `DrawHandler.handleMessage`，26.11.16 及更早版本），而且抛在 DFM
+     * 自己的线程上，我们**接不住**。
+     *
+     * 走 [DanmakuManager.seekTo] 至少有两层好处：它自带 `isPrepared` 守卫（未就绪不发 seek）
+     * 与 try/catch；弹幕视图已释放（管理器为 null）时也不会再往死视图上发消息。
+     */
+    private fun seekDanmakuTo(ms: Long) {
+        val manager = danmakuManager
+        if (manager != null) {
+            manager.seekTo(ms)
+            return
+        }
+        try {
+            mDanmakuView?.takeIf { it.isPrepared }?.seekTo(ms)
+        } catch (e: Exception) {
+            Logu.w("danmaku", "弹幕 seek 失败: ${e.javaClass.simpleName}")
+        }
     }
 
     /**
@@ -10840,7 +11013,7 @@ class PlayerActivity : Activity(), IMediaPlayer.OnPreparedListener, OptionalFeat
                 // 只有"按历史进度续播"才提示；恢复现场（系统重建）不该再提示一次
                 if (explicitSeek <= 0 && !restoredFromSaveState) runOnUiThread { MsgUtil.showMsg(UiText.of("已从上次的位置播放")) }
             }
-            if (hasDanmaku && mDanmakuView != null) mDanmakuView!!.seekTo(resumeTarget)
+            if (hasDanmaku && mDanmakuView != null) seekDanmakuTo(resumeTarget)
         }
 
         loading_info.visibility = View.GONE
