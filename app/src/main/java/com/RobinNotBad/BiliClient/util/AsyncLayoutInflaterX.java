@@ -228,6 +228,10 @@ public class AsyncLayoutInflaterX {
 
         @Override
         public void run() {
+            if (request.inflater.mCancelled) {
+                request.inflater.releaseRequest(request);
+                return;
+            }
             isRunning = true;
             try {
                 request.view = request.inflater.mInflater.inflate(

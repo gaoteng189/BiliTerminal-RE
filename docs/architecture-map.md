@@ -2657,6 +2657,8 @@ TTF/OTF/TTC，应用把它**拷进私有目录**（`filesDir/custom_font/custom_
 
 - **按钮和开关卡片（26.12.18）**。严格档的默认行数与内缩由 `ButtonStyle.Strict` 提供，`AppearanceApplier.applyStrict` 按按钮上下内缩补足可见高度，并沿用具体布局声明的行数、最小宽度与内缩。更新页和用户主页的固定高度按钮用 `CompactActionButton` 单行适配字号。带说明的开关卡片由 `SettingsSwitchContent` 统一提供留白，开关本身用 `Widget.ReBili.SettingsSwitch`。
 
+- **窗口首帧与液态玻璃（26.12.26）**。`BaseActivity.asyncInflate` 先提交正文解析，再显示加载页，回调只接受当前请求。`AppearanceApplier` 对严格档一次遍历完成外观和层级监听，内容替换时只处理加入的子树。`LiquidGlass` 按窗口尺寸、明暗、背景图像素版本、裁剪、遮罩和光晕参数弱引用最近一张底图，每个窗口各自管理着色器。普通容器从本层可见范围逐级累积滚动和裁剪，跳过屏外子树。缩放、位移、复杂裁剪及旧系统回到控件实际坐标，滚动层在绘制时补采样晚到的位移。
+
 - **菜单行距和液态玻璃随动（26.12.18）**。`MenuActivity` 给相邻行留出 4dp，普通按钮已有的内缩计入间距。`LiquidGlass` 每个窗口共享一张背景纹理，`onPreDraw` 遇到 `ScrollView`、`NestedScrollView`、`HorizontalScrollView` 或 `RecyclerView` 时，把后代控件的透镜交给最近的滚动容器背景绘制。窗口层只画容器外的透镜。行和父布局的缩放计入透镜边界，整层越界拉伸由滚动容器统一处理。
 
 - **严格 M3（26.12.19 加入亮色）** 使用 `ui_style=m3_strict`，通过 `themes_ui_style_strict.xml` 定义形状、控件尺寸和字号，颜色取 `themes.xml` 与 `colors_wear_m3.xml` 的主题角色。所有风格共用 `ColorMode.isLight()`，切换风格只需重建页面。颜色模式变化时重建全局 Context 并调用 `ColorMode.applyGlobal()`。播放器和闪屏通过 `forceDark` 使用暗色资源，播放器取色用 `ColorScheme.darkColors()`。

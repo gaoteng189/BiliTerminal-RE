@@ -35,9 +35,7 @@ import kotlin.math.roundToInt
  * - **三项都没启用时零开销**：字体未装 + 圆角为默认「方角」+ 描边为默认「跟随主题」→
  *   本对象的入口立即 return，一次遍历都不做。默认状态就是这条路径，绝大多数用户付 0 代价。
  * - 启用后：每次 `Activity.onContentChanged()` 跑**一次**遍历，字体、圆角、描边在同一次里处理。
- * - 列表项由 `RecyclerView` 复用、绑定发生在遍历之后，故对遍历中遇到的每个 `RecyclerView`
- *   挂 `OnChildAttachStateChangeListener`，只处理**新挂上来的** item 视图；复用的视图再次挂载时
- *   因 `!==` / `!=` 判断而几乎零成本。
+ * - 容器挂层级监听，后续替换加载页、动态添加菜单项时只处理新增的子树。
  *
  * 这套代价是**用户主动开启**换来的，不是所有人付。
  */
@@ -57,11 +55,11 @@ object AppearanceApplier {
      * 那是 `setContentView` 之后必被触发的钩子，能同时覆盖普通布局与 `asyncInflate` 的替换布局。
      */
     fun applyToContentView(activity: Activity) {
+        val root = activity.findViewById<ViewGroup>(android.R.id.content) ?: return
+        // 异步页面第二次 setContentView 仍用同一个内容容器。监听器在 addView 时已处理正文。
+        if (hookedGroups.containsKey(root)) return
         if (UiStyle.isStrict()) {
-            val root = activity.findViewById<View>(android.R.id.content) ?: return
             applyStrict(root)
-            // 遍历之后才 addView 的行（设置索引页 asyncInflate、RecyclerView 复用项）同样要补齐严格档样式。
-            if (root is ViewGroup) hookStrict(root)
             return
         }
         val typeface = FontStyle.typeface(activity)
@@ -76,7 +74,6 @@ object AppearanceApplier {
         // L1 验收靠这一行判定「行距档到底进没进遍历」：Debug 包 logcat 里搜 appearance 即可
         if (spacing != null) Logu.d("appearance", "行距档位=compact，倍数=$spacing")
 
-        val root = activity.findViewById<View>(android.R.id.content) ?: return
         apply(root, typeface, radius, stroke, spacing)
     }
 
@@ -133,26 +130,15 @@ object AppearanceApplier {
         }
         if (view is MaterialCardView) ColorScheme.seedPalette(view.context)?.applyCard(view)
         if (view is ViewGroup) {
+            if (hookedGroups.put(view, true) == null) view.setOnHierarchyChangeListener(strictListener)
             for (index in 0 until view.childCount) applyStrict(view.getChildAt(index))
         }
     }
 
     /** 给严格档的每个容器挂层级监听，覆盖遍历之后动态加进来的按钮与嵌套容器。 */
-    private fun hookStrict(group: ViewGroup) {
-        if (hookedGroups.containsKey(group)) return
-        hookedGroups[group] = true
-        group.setOnHierarchyChangeListener(object : ViewGroup.OnHierarchyChangeListener {
-            override fun onChildViewAdded(parent: View, child: View) {
-                applyStrict(child)
-                if (child is ViewGroup) hookStrict(child)
-            }
-
-            override fun onChildViewRemoved(parent: View, child: View) = Unit
-        })
-        for (index in 0 until group.childCount) {
-            val child = group.getChildAt(index)
-            if (child is ViewGroup) hookStrict(child)
-        }
+    private val strictListener = object : ViewGroup.OnHierarchyChangeListener {
+        override fun onChildViewAdded(parent: View, child: View) = applyStrict(child)
+        override fun onChildViewRemoved(parent: View, child: View) = Unit
     }
 
     private fun apply(view: View, typeface: Typeface?, radius: Float?, stroke: Float?, spacing: Float?) {

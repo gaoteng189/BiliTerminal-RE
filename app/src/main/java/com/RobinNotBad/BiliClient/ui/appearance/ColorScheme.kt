@@ -881,10 +881,7 @@ object ColorScheme {
         val glowEnabled = !strict && AmbientGlow.isEnabled()
         val wallpaper = if (strict) null else BackgroundImage.drawable(isLightNight, BACKGROUND)
         if (liquid) {
-            val glow = if (glowEnabled) {
-                AmbientGlow.createOverlayDrawable(getCurrentThemeName(), isLightNight, AmbientGlow.currentSource())
-            } else null
-            LiquidGlass.install(activity, wallpaper, glow, isLightNight)
+            LiquidGlass.install(activity, wallpaper, if (glowEnabled) AmbientGlow.currentSource() else null, isLightNight)
             return
         }
         if (wallpaper != null) {
