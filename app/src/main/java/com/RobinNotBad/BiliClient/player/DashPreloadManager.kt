@@ -7,7 +7,6 @@ import com.RobinNotBad.BiliClient.util.NetWorkUtil
 import com.RobinNotBad.BiliClient.util.SharedPreferencesUtil
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import java.io.IOException
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
@@ -82,28 +81,14 @@ internal object DashPreloadManager {
 
     private fun fetchPrefix(url: String, chunk: Int): TrackPrefix? {
         val u = HttpUrl.parse(url) ?: return null
-        val builder = Request.Builder().url(u)
-            .header("Range", "bytes=0-${chunk - 1}")
-            .header("Accept-Encoding", "identity")
-            .header("User-Agent", NetWorkUtil.USER_AGENT_WEB)
-        val headers = PlayerRequestPolicy.buildHeaders(
-            thirdParty = false,
-            bilibiliHost = NetWorkUtil.isBilibiliHost(u.host()),
-            secure = u.isHttps,
-            cookies = SharedPreferencesUtil.getString(SharedPreferencesUtil.cookies, ""),
-            thirdPartyReferer = null,
-            thirdPartyUserAgent = null
-        )
-        for ((name, value) in headers) builder.header(name, value)
-        client.newCall(builder.build()).execute().use { response ->
+        val cookies = SharedPreferencesUtil.getString(SharedPreferencesUtil.cookies, "")
+        val request = mediaRequest(u, "bytes=0-${chunk - 1}", cookies)
+        client.newCall(request).execute().use { response ->
             val body = response.body() ?: return null
             val total = when (response.code()) {
                 200 -> body.contentLength()
-                206 -> {
-                    val range = response.header("Content-Range") ?: return null
-                    if (!range.startsWith("bytes 0-", ignoreCase = true)) return null
-                    range.substringAfterLast('/').toLongOrNull() ?: return null
-                }
+                206 -> MediaRange.responseTotal(response.header("Content-Range"), 0L, body.contentLength())
+                    ?: return null
                 else -> return null
             }
             if (total <= 0) return null

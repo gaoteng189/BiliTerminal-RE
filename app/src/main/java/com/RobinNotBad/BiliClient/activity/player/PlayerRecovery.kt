@@ -795,6 +795,9 @@ internal fun PlayerActivity.playUrlOnUi(
 ) {
     if (destroyed || isFinishing) return
     val position = resume ?: if (isPrepared) video_now.toLong() else null
+    if (route != null && route.tracks === vodRouting.route?.tracks) {
+        route.preload = vodRouting.proxy?.snapshot() ?: route.preload
+    }
     val oldPlayer = ijkPlayer
     ijkPlayer = null
     vodRouting.invalidate()

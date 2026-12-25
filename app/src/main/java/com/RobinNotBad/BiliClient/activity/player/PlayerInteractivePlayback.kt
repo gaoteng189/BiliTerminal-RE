@@ -12,7 +12,8 @@ import com.RobinNotBad.BiliClient.activity.InteractionDebugActivity
 import com.RobinNotBad.BiliClient.api.InteractionVideoApi
 import com.RobinNotBad.BiliClient.api.PlayerApi
 import com.RobinNotBad.BiliClient.model.InteractionVideoData
-import com.RobinNotBad.BiliClient.model.PlayerData
+import com.RobinNotBad.BiliClient.player.DashPreloadManager
+import com.RobinNotBad.BiliClient.player.DashRequest
 import com.RobinNotBad.BiliClient.ui.appearance.GlassStyle
 import com.RobinNotBad.BiliClient.util.CenterThreadPool
 import com.RobinNotBad.BiliClient.util.Logu
@@ -194,29 +195,27 @@ private fun PlayerActivity.handleChoiceSelection(choice: InteractionVideoData.In
     if (choice.nativeAction != null && choice.nativeAction!!.isNotEmpty()) {
         interactionExpressions.executeNativeAction(choice.nativeAction!!)
     }
-
+    val token = ++vodRouting.navigationToken
+    val videoId = aid
+    val graph = interactionGraphVersion
+    val targetCid = choice.cid
+    val edge = choice.id
     CenterThreadPool.run {
-        try {
-            val targetEdgeId = choice.id
-            val newData = InteractionVideoApi.getEdgeInfo(aid, null, interactionGraphVersion, targetEdgeId)
-
+        val result = runCatching { InteractionVideoApi.getEdgeInfo(videoId, null, graph, edge) }
+        runOnUiThread {
+            if (destroyed || isFinishing || videoId != aid || token != vodRouting.navigationToken) return@runOnUiThread
+            val newData = result.getOrNull()
             if (newData == null) {
-                runOnUiThread { MsgUtil.showMsg(UiText.of("获取互动视频数据失败")) }
-                return@run
+                MsgUtil.showMsg(UiText.of("获取互动视频数据失败"))
+                return@runOnUiThread
             }
-
-            interactionData = newData
-            currentEdgeId = newData.edgeId
-
-            val targetCid = choice.cid
             if (targetCid > 0 && targetCid != cid) {
                 jumpToInteractionPage(targetCid, newData)
             } else {
+                interactionData = newData
+                currentEdgeId = newData.edgeId
                 resumePlaybackIfPaused()
             }
-        } catch (e: Exception) {
-            Logu.e("互动视频", "处理选择失败: " + e.message)
-            runOnUiThread { MsgUtil.showMsg("处理选择失败: " + e.message) }
         }
     }
 }
@@ -230,35 +229,32 @@ private fun PlayerActivity.hideInteractionChoices() {
 }
 
 internal fun PlayerActivity.jumpToInteractionPage(targetCid: Long, newData: InteractionVideoData) {
+    val token = ++vodRouting.navigationToken
+    val source = vodRequest(getTargetQuality()).copy(cid = targetCid)
+    val playerData = source.playerData()
+    val newPageIndex = cids?.indexOf(targetCid) ?: -1
+    DashPreloadManager.prepare(DashRequest.current(source))
     CenterThreadPool.run {
         try {
-            val playerData = PlayerData()
-            playerData.aid = aid
-            playerData.cid = targetCid
-            playerData.title = newData.title
-            playerData.mid = mid
-            playerData.uploaderMid = uploaderMid
-            playerData.qn = getTargetQuality()
-
-            if (pagenames != null && cids != null) {
-                playerData.pagenames = pagenames
-                playerData.cids = cids
-                val newPageIndex = cids!!.indexOf(targetCid)
-                if (newPageIndex >= 0) {
-                    playerData.currentPageIndex = newPageIndex
-                    currentPageIndex = newPageIndex
-                }
-            }
-
             PlayerApi.getNativeVod(playerData, false)
 
             runOnUiThread {
-                if (destroyed) return@runOnUiThread
+                if (destroyed || isFinishing || token != vodRouting.navigationToken) return@runOnUiThread
+                if (newPageIndex >= 0) currentPageIndex = newPageIndex
+                isPrepared = false
+                isPlaying = false
+                pendingExplicitSeekMs = 0L
+                pendingInternalResumeMs = -1L
+                restoredFromSaveState = false
+                video_now = 0
+                video_all = 0
 
                 releaseAudioTrack()
                 audioTrackUrl = null
-                ijkPlayer?.stop()
-                ijkPlayer?.release()
+                val oldPlayer = ijkPlayer
+                ijkPlayer = null
+                runCatching { oldPlayer?.stop() }
+                releaseIjkPlayerAsync(oldPlayer)
                 releaseDanmaku()
 
                 resetDashState()
@@ -277,18 +273,14 @@ internal fun PlayerActivity.jumpToInteractionPage(targetCid: Long, newData: Inte
                 // （loadSeekThumbIfNeeded 内部按 cid 去重，同一集重复调用不会多发请求）
                 loadSeekThumbIfNeeded()
 
-                if (playerData.qnStrList != null && playerData.qnValueList != null) {
-                    qnStrList = playerData.qnStrList
-                    qnValueList = playerData.qnValueList
-                }
+                qnStrList = playerData.qnStrList
+                qnValueList = playerData.qnValueList
                 vodRouting.quality = VodRouteQuality(playerData.qn, playerData.servedMuxedQn)
                 currentQuality = vodRouting.quality.muxedDisplay
 
                 loading_info.visibility = View.VISIBLE
                 anim_loading!!.start()
                 loading_text0.text = UiText.of("加载互动分P")
-                isPrepared = false
-                isPlaying = false
                 isBuffering = false
                 danmakuPausedForBackground = false
                 finishWatching = false
@@ -313,11 +305,14 @@ internal fun PlayerActivity.jumpToInteractionPage(targetCid: Long, newData: Inte
 
                 setDisplay()
 
+                val sourceGeneration = vodRouting.navigationToken
                 layout_control.postDelayed({
+                    if (destroyed || sourceGeneration != vodRouting.navigationToken) return@postDelayed
                     CenterThreadPool.run {
-                        if (destroyed) return@run
+                        if (destroyed || sourceGeneration != vodRouting.navigationToken) return@run
 
                         runOnUiThread {
+                            if (destroyed || sourceGeneration != vodRouting.navigationToken) return@runOnUiThread
                             loading_text0.text = UiText.of("装填弹幕中")
                             loading_text1.text = "(≧∇≦)"
                         }
@@ -339,8 +334,10 @@ internal fun PlayerActivity.jumpToInteractionPage(targetCid: Long, newData: Inte
                 }, 60)
             }
         } catch (e: Exception) {
-            Logu.e("互动视频", "跳转失败: " + e.message)
-            runOnUiThread { MsgUtil.showMsg("跳转失败: " + e.message) }
+            Logu.e("互动视频", "跳转失败 ${e.javaClass.simpleName}")
+            runOnUiThread {
+                if (!destroyed && !isFinishing && token == vodRouting.navigationToken) MsgUtil.showMsg(UiText.of("切换失败"))
+            }
         }
     }
 }

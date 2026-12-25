@@ -37,6 +37,7 @@ internal class VodRoutingState {
     var switchToken = 0
     var prepareToken = 0
     var recoveryToken = 0
+    @Volatile var navigationToken = 0
 
     fun detach() {
         owner = null
@@ -55,6 +56,7 @@ internal class VodRoutingState {
     }
 
     fun reset() {
+        navigationToken++
         invalidate()
         detach()
         bypassRelayFor = null
