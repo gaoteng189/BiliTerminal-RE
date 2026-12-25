@@ -754,6 +754,18 @@ internal fun PlayerActivity.switchAudioOnlyModeInternal(
         SharedPreferencesUtil.putBoolean(SettingsKeys.PLAYER_LAST_AUDIO_ONLY, isAudioOnlyMode)
     }
 
+    if (nativeVod() && ijkPlayer != null) {
+        val url = video_url ?: return
+        if (!silent) {
+            MsgUtil.showMsg(if (isAudioOnlyMode) UiText.of("正在切换到听视频模式...") else UiText.of("正在切换到普通模式..."))
+        }
+        updateAudioOnlyButton()
+        updateAudioOnlyUI()
+        val route = vodRouting.route
+        playUrlOnUi(url, null, "切换听视频", route, resolved = vodRouting.resolvedUrl == url)
+        return
+    }
+
     if (isPrepared && ijkPlayer != null) {
         // 重建前的续播位置由 video_now 提供（与 retryAfterPlayerError 同一口径），
         // 不读 ijkPlayer.currentPosition：那是取 native 锁的 JNI 调用，主线程调它有卡死风险

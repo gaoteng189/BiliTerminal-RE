@@ -23,8 +23,9 @@ import com.RobinNotBad.BiliClient.player.muxedRoute
 import com.RobinNotBad.BiliClient.player.secureVodOrigin
 import com.RobinNotBad.BiliClient.player.DashAudioFollower
 import com.RobinNotBad.BiliClient.player.DashPlaybackProxy
+import com.RobinNotBad.BiliClient.player.DashPreloadManager
+import com.RobinNotBad.BiliClient.player.DashRequest
 import com.RobinNotBad.BiliClient.player.DashRoutingPolicy
-import com.RobinNotBad.BiliClient.player.DashSettings
 import com.RobinNotBad.BiliClient.player.IjkNativeLibs
 import com.RobinNotBad.BiliClient.player.MultiPageProgressStore
 import com.RobinNotBad.BiliClient.player.PlayQueueMode
@@ -356,22 +357,71 @@ internal fun PlayerActivity.headersFor(url: String): HashMap<String, String> {
     )
 }
 
-/** Only Bilibili native VOD: live, local, third-party, short-video and external routes stay unchanged. */
+private fun PlayerActivity.setDashSource(mp: IjkMediaPlayer, route: DashRoute) {
+    val pair = route.tracks
+    val proxy = DashPlaybackProxy(
+        pair.videos, pair.audios, pair.durationMs,
+        SharedPreferencesUtil.getString(SharedPreferencesUtil.cookies, ""), route.preload,
+        resumeMs = if (route.compat && !isAudioOnlyMode) initialPositionMs() else 0L, cacheDir = cacheDir
+    )
+    vodRouting.proxy = proxy
+    vodRouting.owner = mp
+    currentQuality = pair.servedQn
+    if (isAudioOnlyMode) {
+        mp.setDataSource(proxy.audioUrl())
+        return
+    }
+    val hardware = hardwareDecodeEnabled()
+    val options = DashRoutingPolicy.decoderOptions(
+        pair.servedQn, pair.videoCodecId, hardware, is32Bit = DashPlaybackProxy.needsCompat()
+    )
+    if (options != null) {
+        mp.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "framedrop", options.frameDrop)
+        mp.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-sync", options.mediaCodecSync)
+        mp.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-hevc", if (hardware) 1L else 0L)
+        Logu.i("播放", "DASH>qn=${pair.servedQn} codec=${pair.videoCodecId} 硬解请求=$hardware " +
+            "framedrop=${options.frameDrop} mediacodec-sync=${options.mediaCodecSync}")
+    }
+    if (!isPgcPlayback()) mp.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "video-preroll-frames", 4L)
+    if (options?.followVideo == true) vodRouting.audioFollower = DashAudioFollower()
+    mp.setDataSource(proxy.url(route.compat))
+    Logu.w("播放", "DASH>回环代理 ${pair.label} 兼容=${route.compat} 时长=${pair.durationMs}ms " +
+        "候选 V${pair.videos.size} A${pair.audios.size}")
+}
+
+private fun PlayerActivity.setOnlineSource(mp: IjkMediaPlayer, url: String) {
+    val route = vodRouting.route?.takeIf {
+        nativeVod() && it.original == url && it.source == vodRequest(it.source.qn)
+    }
+    if (route != null) {
+        try {
+            setDashSource(mp, route)
+            return
+        } catch (e: Exception) {
+            Logu.w("播放", "DASH>代理失败 ${e.javaClass.simpleName}")
+            vodRouting.detach()
+            streamInfo = getString(R.string.player_dash_proxy_failed)
+            mp.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "video-preroll-frames", 0L)
+            currentQuality = vodRouting.quality.muxedDisplay
+        }
+    }
+    vodRouting.route = null
+    setMuxedOrDirectSource(mp, url)
+}
+
 private fun PlayerActivity.setMuxedOrDirectSource(mp: IjkMediaPlayer, url: String) {
-    dashProxy?.close()
-    dashProxy = null
     val route = muxedRoute(nativeVod(), isAudioOnlyMode, vodRouting.bypassRelayFor == url)
     if (route != MuxedRoute.DIRECT) {
         try {
             val origin = if (route == MuxedRoute.RELAY_ONLY) secureVodOrigin(url) else url
             val proxy = DashPlaybackProxy(listOf(origin), emptyList(), 0,
                 SharedPreferencesUtil.getString(SharedPreferencesUtil.cookies, ""), muxed = true, cacheDir = cacheDir)
-            dashProxy = proxy
+            vodRouting.proxy = proxy
             mp.setDataSource(proxy.url())
             return
         } catch (e: Exception) {
-            dashProxy?.close()
-            dashProxy = null
+            vodRouting.proxy?.close()
+            vodRouting.proxy = null
             // 听视频仍由应用请求上游，失败交给既有重试，不能退回不兼容的原生取流。
             if (route == MuxedRoute.RELAY_ONLY) throw e
             vodRouting.bypassRelayFor = url
@@ -382,7 +432,7 @@ private fun PlayerActivity.setMuxedOrDirectSource(mp: IjkMediaPlayer, url: Strin
 }
 
 /** 代理生成清单与播放器就绪时使用相同的定位优先级。 */
-private fun PlayerActivity.initialPositionMs(): Long = when {
+internal fun PlayerActivity.initialPositionMs(): Long = when {
     pendingExplicitSeekMs > 0 -> pendingExplicitSeekMs
     pendingInternalResumeMs >= 0 -> pendingInternalResumeMs
     restoredFromSaveState -> progress_history
@@ -400,7 +450,7 @@ internal fun PlayerActivity.MPPrepare(nowurl: String) {
     bufferingAdvanceTicks = 0
     // 重载期间不能让上一轮的外部音频继续出声；onPrepared 会按新媒体轨道重新选择。
     releaseAudioTrack()
-    vodRouting.audioFollower = null
+    vodRouting.detach()
     ijkPlayer!!.setOnPreparedListener(this)
     // 任何一次新的载入（切P / 切清晰度 / 出错重试）都要清掉上一次的错误态，
     // 否则重试后 controlVideo() 仍会认为处于错误态而再次走重新载入分支。
@@ -412,59 +462,8 @@ internal fun PlayerActivity.MPPrepare(nowurl: String) {
     } else
         runOnUiThread { loading_text0.text = UiText.of("载入视频中") }
     try {
-        if (isOnlineVideo) {
-            // DASH 两种本地清单共用同一对音视频轨道。
-            val pair = debugPair?.takeIf { dashVod() && it.av == aid && it.page == cid && it.original == nowurl }
-            val mp = ijkPlayer!!
-            if (pair != null) {
-                try {
-                    pairPlayer = mp
-                    if (pair.servedQn > 0 && pair.servedQn != currentQuality) currentQuality = pair.servedQn
-                    dashProxy?.close()
-                    dashProxy = null
-                    val preload = dashPreload?.takeIf {
-                        it.aid == aid && it.cid == cid && it.videos.firstOrNull() == pair.videos.firstOrNull() &&
-                            it.audios.firstOrNull() == pair.audios.firstOrNull()
-                    }
-                    val proxy = DashPlaybackProxy(pair.videos, pair.audios, pair.durationMs,
-                        SharedPreferencesUtil.getString(SharedPreferencesUtil.cookies, ""), preload,
-                        resumeMs = if (pair.compat) initialPositionMs() else 0L, cacheDir = cacheDir)
-                    if (preload != null) dashPreload = null
-                    dashProxy = proxy
-                    mp.setDataSource(proxy.url(pair.compat))
-                    // 在数据源设置成功后、prepareAsync 之前应用，代理失败回退合流时沿用默认参数。
-                    val hardware = hardwareDecodeEnabled()
-                    val options = DashRoutingPolicy.decoderOptions(
-                        pair.servedQn, pair.videoCodecId, hardware, is32Bit = DashPlaybackProxy.needsCompat()
-                    )
-                    if (options != null) {
-                        mp.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "framedrop", options.frameDrop)
-                        mp.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-sync", options.mediaCodecSync)
-                        mp.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-hevc", if (hardware) 1L else 0L)
-                        Logu.i("播放", "DASH>qn=${pair.servedQn} codec=${pair.videoCodecId} 硬解请求=$hardware " +
-                            "framedrop=${options.frameDrop} mediacodec-sync=${options.mediaCodecSync}")
-                    }
-                    if (!isPgcPlayback()) mp.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "video-preroll-frames", 4L)
-                    if (options?.followVideo == true) vodRouting.audioFollower = DashAudioFollower()
-                    Logu.w("播放", "DASH>回环代理 ${pair.label} 兼容=${pair.compat} 时长=${pair.durationMs}ms 候选 V${pair.videos.size} A${pair.audios.size}")
-                } catch (e: Exception) {
-                    Logu.w("播放", "DASH>代理失败 ${e.javaClass.simpleName}: ${e.message}")
-                    dashProxy?.close()
-                    dashProxy = null
-                    pairPlayer = null
-                    if (!isAudioOnlyMode) debugPair = null
-                    streamInfo = "DASH 代理失败，已切回合流"
-                    mp.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "video-preroll-frames", 0L)
-                    currentQuality = vodRouting.quality.muxedDisplay
-                    setMuxedOrDirectSource(mp, nowurl)
-                }
-            } else {
-                pairPlayer = null
-                if (!isAudioOnlyMode) debugPair = null
-                setMuxedOrDirectSource(mp, nowurl)
-            }
-        } else
-            ijkPlayer!!.setDataSource(nowurl)
+        val mp = ijkPlayer ?: return
+        if (isOnlineVideo) setOnlineSource(mp, nowurl) else mp.setDataSource(nowurl)
     } catch (e: Exception) {
         Logu.w("播放", "设置媒体来源失败：${e.javaClass.simpleName}")
         handlePlayerError(android.media.MediaPlayer.MEDIA_ERROR_UNKNOWN, android.media.MediaPlayer.MEDIA_ERROR_IO)
@@ -479,7 +478,7 @@ internal fun PlayerActivity.MPPrepare(nowurl: String) {
         }
         // 旧内核在兼容清单刚打开或定位后会提前报完播。只按播放器自己的位置判断：
         // 待落地 seek 目标会被正常进度采样清掉，不能拿来当完播回退的前提。
-        if (completedPlayer === pairPlayer && debugPair != null && !isFinishing) {
+        if (completedPlayer === vodRouting.owner && vodRouting.route != null && !isFinishing) {
             val completedPosition = (completedPlayer.currentPosition + dashStartMs)
                 .coerceAtLeast(0L)
             if (DashRoutingPolicy.endedPrematurely(completedPosition, video_all)) {
@@ -487,7 +486,7 @@ internal fun PlayerActivity.MPPrepare(nowurl: String) {
                 Logu.w(
                     "播放",
                     "DASH>提前报完播 position=${completedPosition}ms 总时长=${video_all}ms " +
-                        "兼容=${debugPair?.compat}，回退重试"
+                        "兼容=${vodRouting.route?.compat}，回退重试"
                 )
                 retryDashOrReturnToMuxed("DASH 定位失败，回退合流")
                 return@setOnCompletionListener
@@ -590,20 +589,22 @@ internal fun PlayerActivity.MPPrepare(nowurl: String) {
         // 返回 false 会被 IjkMediaPlayer 改判成 onCompletion（IjkMediaPlayer.java:1013-1017），
         // 用户看到的是"这集看完了"并自动跳下一 P，而实际是解码/加载失败。
         // 必须返回 true 阻断该改判；错误态与后续处置都在 handlePlayerError 里。
-        if (pairPlayer === failedPlayer && debugPair != null && !isFinishing) {
-            Logu.w("播放", "DASH>播放失败 what=$what extra=$extra 轨道=${debugPair?.label} 兼容=${debugPair?.compat}")
+        if (vodRouting.owner === failedPlayer && vodRouting.route != null && !isFinishing) {
+            Logu.w("播放", "DASH>播放失败 what=$what extra=$extra 轨道=${vodRouting.route?.tracks?.label} 兼容=${vodRouting.route?.compat}")
             retryDashOrReturnToMuxed("DASH $what/$extra 回退合流")
-        } else if (!isAudioOnlyMode && dashProxy?.muxed == true && video_url == nowurl && vodRouting.bypassRelayFor != nowurl && !isFinishing) {
+        } else if (!isAudioOnlyMode && vodRouting.proxy?.muxed == true && video_url == nowurl && vodRouting.bypassRelayFor != nowurl && !isFinishing) {
             // Non-seekable origin or another proxy failure: try the same real MP4 directly once.
             vodRouting.bypassRelayFor = nowurl
-            dashRouteUrl = nowurl
-            playUrlOnUi(nowurl, null, "合流直连", if (isPrepared) video_now.toLong() else progress_history)
+            playUrlOnUi(nowurl, null, "合流直连", resolved = true)
         } else handlePlayerError(what, extra)
         true
     }
 
-    ijkPlayer!!.setOnBufferingUpdateListener { _, percent ->
-        seekbar_progress.secondaryProgress = percent * video_all / 100
+    ijkPlayer!!.setOnBufferingUpdateListener { player, percent ->
+        if (destroyed || player !== ijkPlayer) return@setOnBufferingUpdateListener
+        val start = dashStartMs
+        val buffered = start + (video_all - start).coerceAtLeast(0L) * percent.coerceIn(0, 100) / 100
+        seekbar_progress.secondaryProgress = buffered.toInt()
     }
 
     ijkPlayer!!.setOnInfoListener { infoPlayer, what, _ ->
@@ -715,13 +716,11 @@ internal fun PlayerActivity.MPPrepare(nowurl: String) {
                 // recovery: creating another native instance under allocation pressure can loop.
                 if (ijkPlayer === preparingPlayer) {
                     ijkPlayer = null
-                    pairPlayer = null
+                    vodRouting.detach()
                     isPrepared = false
                     cancelVodPrepareWatchdog()
                     cancelLivePrepareWatchdog()
                     cancelVodResumeWatchdog()
-                    dashProxy?.close()
-                    dashProxy = null
                     loading_info.visibility = View.GONE
                     anim_loading?.stop()
                     try {
@@ -1110,14 +1109,12 @@ private fun PlayerActivity.hardwareDecodeEnabled(): Boolean = SharedPreferencesU
 
 internal fun PlayerActivity.showQualitySelectorCard() {
     // 只列这条视频真正支持的分辨率（26.12.16 用户要求）。
-    // 26.12.17 修：取流接口 fnval=1 的 accept_quality 只到 720P，以前以它为主列表再按
-    // dashSupportedQn 过滤，1080P+ 全被滤掉。现在 DASH 档位非空就直接当主列表（名字用
-    // DashRoutingPolicy.qnName，非标准 qn 用记录的高度或回查接口列表）；为空才退回原列表。
-    val supported = dashSupportedQn
+    // 合流提供的画质可能只到 720P，优先使用本片真实的 DASH 档位。
+    val supported = vodRouting.heights.keys
     val nameList = ArrayList<String>()
     val valueList = ArrayList<Int>()
-    if (!supported.isNullOrEmpty()) {
-        val heights = dashQnHeights
+    if (supported.isNotEmpty()) {
+        val heights = vodRouting.heights
         val knownNames = qnStrList
         val knownValues = qnValueList
         for (qn in supported.sortedDescending()) {
@@ -1192,100 +1189,32 @@ internal fun PlayerActivity.showQualitySelectorCard() {
 
 private fun PlayerActivity.switchQuality(requestedQuality: Int) {
     if (!isOnlineVideo) return
-    // 用户选定的清晰度这条视频没有时，就近回退到支持的一档（以前原样发给服务端 → 空地址 → -10000）
     val newQuality = resolveSupportedQuality(requestedQuality)
-    if (newQuality == currentQuality) return
     val token = ++vodRouting.switchToken
-    val sourceAid = aid
-    val sourceCid = cid
-    markPlayStart()
+    vodRouting.fetchingTracks = false
+    if (newQuality == currentQuality) return
+    val before = ijkPlayer ?: return
+    val request = DashRequest.current(vodRequest(newQuality))
+    val playerData = request.source.playerData()
+    val wantsDash = nativeVod() && request.eligible
+    fun valid() = !destroyed && !isFinishing && before === ijkPlayer &&
+        token == vodRouting.switchToken && request.source == vodRequest(newQuality)
 
     MsgUtil.showMsg(UiText.of("正在切换清晰度..."))
-
+    if (wantsDash) DashPreloadManager.prepare(request)
     CenterThreadPool.run {
         try {
-            val playerData = PlayerData()
-            playerData.aid = aid
-            playerData.cid = cid
-            playerData.title = playerTitleRaw
-            playerData.mid = mid
-            playerData.uploaderMid = uploaderMid
-            playerData.qn = newQuality
-            playerData.pagenames = pagenames
-            playerData.cids = cids
-            playerData.currentPageIndex = currentPageIndex
-
-            val pgc = isPgcPlayback()
-            if (pgc) {
-                playerData.type = PlayerData.TYPE_BANGUMI
-                playerData.epid = epid
-                playerData.seasonId = seasonId
-                playerData.seasonType = seasonType
-            }
-            // Both UGC and PGC need a genuine muxed fallback. getVideoDash writes a *video-only*
-            // Representation into PlayerData.videoUrl, so never run it on the object holding the fallback.
             PlayerApi.getNativeVod(playerData, false)
-            val nextUrl = playerData.videoUrl?.takeIf { it.isNotBlank() } ?: throw IOException("缺少合流地址")
-            val wantsDash = dashVod() && DashRoutingPolicy.useDash(newQuality, DashSettings.enabled(), DashSettings.thresholdQn())
-            val selection = if (wantsDash) runCatching { buildDashRoute(nextUrl, newQuality) }
-                .onFailure { Logu.w("播放", "DASH>取流失败 ${it.javaClass.simpleName}，使用合流") }.getOrNull() else null
-
+            val url = playerData.videoUrl?.takeIf { it.isNotBlank() } ?: throw IOException("缺少合流地址")
+            val selection = if (wantsDash) resolveDash(request) else null
             runOnUiThread {
-                if (destroyed || isFinishing || aid != sourceAid || cid != sourceCid || vodRouting.switchToken != token) return@runOnUiThread
-
-                dashRouteToken++ // 只在新线路准备好时才作废先前的起播；请求失败不打断现有播放。
-                dashFetchingUrl = null
-                vodRouting.bypassRelayFor = null
-                dashProxy?.close()
-                dashProxy = null
-                val chosenRoute = selection?.pair
-                selection?.heights?.takeIf { it.isNotEmpty() }?.let {
-                    dashQnHeights = it
-                    dashSupportedQn = it.keys.sortedDescending()
-                }
-                // 重建前的续播位置同样用 video_now（见 toggleAudioOnlyMode / retryAfterPlayerError），
-                // 这里虽然已经在 runOnUiThread 里，仍然不该在主线程上摸 native 锁
-                val currentPosition = video_now.toLong()
-                val wasPlaying = isPlaying
-
-                releaseAudioTrack()
-                audioTrackUrl = null // 在线取流已改变媒体来源，不复用本地旧音轨。
-                ijkPlayer?.stop()
-                val oldPlayer = ijkPlayer
-                ijkPlayer = null
-                releaseIjkPlayerAsync(oldPlayer)
-
-                video_url = nextUrl
-                debugPair = chosenRoute
-                dashPreload = null
-                dashRouteUrl = nextUrl
-                // 切清晰度=重新取流，新清晰度是另一批地址：候选表整批换新，旧的"已试"记录作废
-                videoUrlCandidates = if (playerData.videoUrlCandidates != null) ArrayList(playerData.videoUrlCandidates) else ArrayList()
-                videoLineTried.clear()
-                videoLineTried.add(nextUrl)
-                vodRouting.quality = VodRouteQuality(newQuality, playerData.servedMuxedQn)
-                currentQuality = chosenRoute?.servedQn?.takeIf { it > 0 } ?: vodRouting.quality.muxedDisplay
-
-                if (playerData.qnStrList != null && playerData.qnValueList != null) {
-                    qnStrList = playerData.qnStrList
-                    qnValueList = playerData.qnValueList
-                }
-
-                loading_info.visibility = View.VISIBLE
-                anim_loading!!.start()
-                loading_text0.text = UiText.of("切换清晰度中")
-                isPrepared = false
-                isPlaying = false
-
-                ijkPlayer = createIjkPlayerOrBail() ?: return@runOnUiThread
-                progress_history = currentPosition
-                pendingInternalResumeMs = currentPosition
-
-                setDisplay()
+                if (!valid()) return@runOnUiThread
+                val route = selectDash(request, url, selection)
+                playUrlOnUi(url, playerData, "切换清晰度", route, resolved = true)
             }
         } catch (e: Exception) {
             runOnUiThread {
-                if (destroyed || isFinishing || vodRouting.switchToken != token) return@runOnUiThread
+                if (!valid()) return@runOnUiThread
                 MsgUtil.err(e)
                 MsgUtil.showMsg(UiText.of("清晰度切换失败"))
             }
@@ -1295,9 +1224,10 @@ private fun PlayerActivity.switchQuality(requestedQuality: Int) {
 
 internal fun PlayerActivity.onPreparedImpl(mediaPlayer: IMediaPlayer) {
     // 两种清单都必须同时打开音视频，缺轨也按同一顺序切换。
-    if (!destroyed && mediaPlayer === ijkPlayer && mediaPlayer === pairPlayer) {
+    if (!destroyed && mediaPlayer === ijkPlayer && mediaPlayer === vodRouting.owner) {
         val tracks = runCatching { mediaPlayer.trackInfo }.getOrNull()
-        if (tracks == null || tracks.none { it.trackType == 1 } || tracks.none { it.trackType == 2 }) {
+        if (tracks == null || tracks.none { it.trackType == 2 } ||
+            (!isAudioOnlyMode && tracks.none { it.trackType == 1 })) {
             retryDashOrReturnToMuxed("DASH 缺轨，回退合流")
             return
         }
@@ -1338,9 +1268,8 @@ internal fun PlayerActivity.onPreparedImpl(mediaPlayer: IMediaPlayer) {
     // 弹窗还挂着（用户没选）时又走了一遍 prepare（直播回前台重连、后台自动切纯音频等）：
     // 不能因为「已经提醒过」就放行起播，否则弹窗期间照样出声。
     awaitingSpeakerConfirm = needSpeakerWarn || awaitingSpeakerConfirm
-    val pausedSeek = usesDashWindow && debugPair?.pauseAfterSeek == true
-    if (pausedSeek) debugPair = debugPair?.copy(pauseAfterSeek = false)
-    val holdStart = awaitingSpeakerConfirm || pausedSeek
+    val holdStart = awaitingSpeakerConfirm || vodRouting.pauseOnPrepared
+    vodRouting.pauseOnPrepared = false
 
     // 起播即申请音频焦点（幂等：切清晰度/重试会重建播放器再走一次本回调）；待外放确认时暂不申请。
     if (!holdStart) requestAudioFocusForPlayback()

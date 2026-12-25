@@ -95,7 +95,7 @@ internal fun PlayerActivity.seekByStep(deltaSeconds: Int) {
 private fun PlayerActivity.syncDashAudio() {
     val follower = vodRouting.audioFollower ?: return
     val player = ijkPlayer ?: return
-    if (destroyed || !isPrepared || player !== pairPlayer) return
+    if (destroyed || !isPrepared || player !== vodRouting.owner) return
     if (currentSpeed != PlayerSpeedPolicy.DEFAULT_SPEED || longPressBoostSpeed != 0f) {
         follower.reset()
         return
