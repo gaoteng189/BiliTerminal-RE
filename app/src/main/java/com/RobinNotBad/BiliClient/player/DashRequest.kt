@@ -46,11 +46,7 @@ internal data class DashRequest(
     val eligible get() = DashRoutingPolicy.useDash(source.qn, enabled, threshold)
 
     /** 点播只读取轨道信息，绝不把纯视频地址写回合流兜底数据。 */
-    fun fetch(): DashCatalog {
-        val result = source.playerData()
-        PlayerApi.getVideoDash(result, false)
-        return select(result.dashData)
-    }
+    fun fetch(): DashCatalog = select(PlayerApi.getNativeVodDash(source.playerData()))
 
     fun select(data: DashData?): DashCatalog {
         if (data == null) return DashCatalog()

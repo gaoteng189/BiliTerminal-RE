@@ -275,11 +275,9 @@ internal fun PlayerActivity.switchToOnlinePage(pageIndex: Int, newTitle: String)
                     uploaderMid = settledUploaderMid
                     updateQueueModeButton()
                 }
-                // 在 UI 线程落地"这条能不能进得去"，供选集卡片画那一行（见 enterableCollection）。
-                // 真实多P 换P 不会重新取 videoInfo（null），此时列表根本没变，要保留原来的
-                // 「进入合集」判断；虚拟合集换条目则一定会重新取，拿不到时按普通条目清空。
-                if (videoInfoForEnter != null || isVirtualCollectionMode)
+                // 虚拟合集换稿件要重算「进入合集 / 分 P」。同一稿件内换 P 保留入口。
                 if (collection) {
+                    updateEnterable(videoInfoForEnter)
                     pgcPlaybackFlag = false
                     epid = 0L
                     seasonId = 0L
