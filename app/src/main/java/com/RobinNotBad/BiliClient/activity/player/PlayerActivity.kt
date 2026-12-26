@@ -1282,7 +1282,15 @@ class PlayerActivity : Activity(), IMediaPlayer.OnPreparedListener, OptionalFeat
         val mp = ijkPlayer
         if (mp != null && isPrepared) {
             sb.appendLine("当前: " + playPathName(mp) + " / 渲染 " + rendererName(mp) + " / " + mp.videoWidth + "×" + mp.videoHeight)
-        sb.appendLine("首帧耗时: " + (if (firstFrameCostMs >= 0L) "${firstFrameCostMs} ms（从开始播放到首帧渲染）" else "未记录"))
+            if (mp === vodRouting.owner && !isAudioOnlyMode) {
+                val decoder = runCatching { mp.mediaInfo }.getOrNull()
+                if (decoder != null) {
+                    val name = listOfNotNull(decoder.mVideoDecoder, decoder.mVideoDecoderImpl)
+                        .filter { it.isNotBlank() }.joinToString(" / ")
+                    if (name.isNotEmpty()) sb.appendLine(getString(R.string.player_perf_decoder, name))
+                }
+            }
+            sb.appendLine("首帧耗时: " + (if (firstFrameCostMs >= 0L) "${firstFrameCostMs} ms（从开始播放到首帧渲染）" else "未记录"))
         }
         sb.appendLine("说明: CPU% = 进程 CPU 时间增量 / 墙钟时间增量（多线程可超过 100%）；PSS 来自 Debug.MemoryInfo；")
         sb.appendLine("      每组每 1 秒采一个样本，首样本无 CPU 值；音画延迟 / 时钟差为播放器 avdelay / avdiff 属性，内核输出单位为秒，此处 ×1000 换算成 ms；")

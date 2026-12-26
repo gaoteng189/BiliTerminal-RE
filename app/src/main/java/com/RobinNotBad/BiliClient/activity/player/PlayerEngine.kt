@@ -22,6 +22,7 @@ import com.RobinNotBad.BiliClient.player.MuxedRoute
 import com.RobinNotBad.BiliClient.player.muxedRoute
 import com.RobinNotBad.BiliClient.player.secureVodOrigin
 import com.RobinNotBad.BiliClient.player.DashAudioFollower
+import com.RobinNotBad.BiliClient.player.DashCodecSelector
 import com.RobinNotBad.BiliClient.player.DashPlaybackProxy
 import com.RobinNotBad.BiliClient.player.DashPreloadManager
 import com.RobinNotBad.BiliClient.player.DashRequest
@@ -379,6 +380,7 @@ private fun PlayerActivity.setDashSource(mp: IjkMediaPlayer, route: DashRoute) {
         mp.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "framedrop", options.frameDrop)
         mp.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-sync", options.mediaCodecSync)
         mp.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-hevc", if (hardware) 1L else 0L)
+        if (hardware) DashCodecSelector.install(mp, pair.width, pair.height)
         Logu.i("播放", "DASH>qn=${pair.servedQn} codec=${pair.videoCodecId} 硬解请求=$hardware " +
             "framedrop=${options.frameDrop} mediacodec-sync=${options.mediaCodecSync}")
     }

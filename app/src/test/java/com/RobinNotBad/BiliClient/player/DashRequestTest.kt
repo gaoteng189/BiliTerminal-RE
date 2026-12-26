@@ -27,6 +27,7 @@ class DashRequestTest {
                 videoStreams.add(DashVideoStream().apply {
                     codecid = codec
                     id = 116
+                    width = 1920
                     height = 1080
                     backupUrl = listOf("https://example.test/v$codec")
                 })
@@ -39,6 +40,9 @@ class DashRequestTest {
         val catalog = request.select(data)
         val selected = requireNotNull(catalog.selected)
         assertEquals("1080P60 AVC", selected.label)
+        assertEquals(1920, selected.width)
+        assertEquals(1080, selected.height)
+        assertTrue(catalog.options.all { it.width == selected.width && it.height == selected.height })
         assertEquals(99_000L, selected.durationMs)
         assertEquals(listOf("https://example.test/v7"), selected.videos)
         assertEquals(listOf("https://example.test/a"), selected.audios)

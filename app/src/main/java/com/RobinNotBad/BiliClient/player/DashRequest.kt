@@ -60,7 +60,7 @@ internal data class DashRequest(
         val audios = DashRoutingPolicy.candidates(audio.baseUrl, audio.backupUrl)
         fun pair(stream: DashVideoStream) = DashTracks(
             DashRoutingPolicy.candidates(stream.baseUrl, stream.backupUrl), audios,
-            data.duration * 1000L, stream.id, stream.codecid, stream.height
+            data.duration * 1000L, stream.id, stream.codecid, stream.height, stream.width
         )
         val selected = DashRoutingPolicy.pickDashVideo(data, source.qn, preferHevc, enabled, threshold)
         val options = video.asSequence().filter { it.id <= 120 }
@@ -89,7 +89,8 @@ internal class DashTracks(
     val durationMs: Long,
     val servedQn: Int,
     val videoCodecId: Int,
-    height: Int
+    val height: Int,
+    val width: Int
 ) {
     val label = DashRoutingPolicy.qnName(servedQn, height) + if (videoCodecId == 12) " HEVC" else " AVC"
 }
