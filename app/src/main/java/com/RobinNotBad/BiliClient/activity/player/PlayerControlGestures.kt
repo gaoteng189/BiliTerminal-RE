@@ -314,7 +314,7 @@ private fun PlayerActivity.handleDoubleTapAction() {
         }
         PlayerDoubleTapPolicy.Action.TOGGLE_PLAYBACK -> {
             if (isPlaying) playerPause()
-            else playerResume()
+            else playerResume(fromUser = true)
             showconImpl()
         }
         PlayerDoubleTapPolicy.Action.IGNORE -> Unit

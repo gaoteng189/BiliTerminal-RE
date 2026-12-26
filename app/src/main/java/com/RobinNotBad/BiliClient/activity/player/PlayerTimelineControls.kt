@@ -464,6 +464,10 @@ internal fun PlayerActivity.seekToVideo(position: Long, userInitiated: Boolean =
     }
     // #143：跳转前后要比较「是否跨了分段」，所以必须在 markSeekTarget 改掉 video_now 之前取。
     val previousPosition = video_now.toLong()
+    if (finishWatching && userInitiated && position in 0L until video_all.toLong()) {
+        finishWatching = false
+        syncKeepScreenOn()
+    }
     // 用户手动拖进片头/片尾就算「已处理」，否则下一轮定时器会立刻把他弹走。
     // 自动跳过自己调用时不标记（userInitiated=false），两路不互相污染。
     onUserSeekTo(position, userInitiated)

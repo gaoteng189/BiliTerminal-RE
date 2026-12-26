@@ -760,24 +760,7 @@ internal fun PlayerActivity.controlVideoImpl() {
     } else if (isLiveMode) {
         reconnectLiveAfterBackground("手动恢复直播")
     } else {
-        if (PlayerSurfaceRebindPolicy.shouldReplayFromStartOnResume(isLiveMode, video_now, video_all)) {
-            if (restartDashWindow(0L, play = true)) return
-            if (interactionData != null && interactionData!!.edges != null &&
-                interactionData!!.edges!!.questions != null && !questionShown) {
-                if (!questionShown) {
-                    markSeekTarget(0L)
-                    ijkPlayer!!.seekTo(0)
-                    if (hasDanmaku && mDanmakuView != null) seekDanmakuTo(0L)
-                    Logu.v("播完重播")
-                }
-            } else {
-                markSeekTarget(0L)
-                ijkPlayer!!.seekTo(0)
-                if (hasDanmaku && mDanmakuView != null) seekDanmakuTo(0L)
-                Logu.v("播完重播")
-            }
-        }
-        playerResume()
+        playerResume(fromUser = true)
     }
     autohideReset()
 }
@@ -933,7 +916,7 @@ internal fun PlayerActivity.playerPause(abandonFocus: Boolean = true, byBackgrou
     }
 }
 
-internal fun PlayerActivity.playerResume() {
+internal fun PlayerActivity.playerResume(fromUser: Boolean = false) {
     // 外放提醒弹窗挂起期间（反馈 #501）：用户还没选，焦点恢复 / 回前台 / 媒体卡片按播放
     // 都不能把视频偷偷放起来。弹窗三选一里会先清掉标记再调本函数。
     if (awaitingSpeakerConfirm) {
@@ -941,6 +924,17 @@ internal fun PlayerActivity.playerResume() {
         return
     }
     cancelPausedSurfaceRepaint(restoreVolume = true)
+    if (fromUser && isPrepared && PlayerSurfaceRebindPolicy.shouldReplayFromStartOnResume(
+            isLiveMode, video_now, video_all, finishWatching
+        )) {
+        // 兼容清单会立即换播放器，重建前就要恢复亮屏与进度记录的播放语义。
+        finishWatching = false
+        markSeekTarget(0L)
+        if (restartDashWindow(0L, play = true)) return
+        ijkPlayer?.seekTo(0)
+        if (hasDanmaku && mDanmakuView != null) seekDanmakuTo(0L)
+        Logu.v("播完重播")
+    }
     // 恢复播放前重新申请焦点（暂停时已放弃）；被拒绝也照常播，
     // 焦点只决定「别人出声时我们让不让路」，不该成为播放的前置条件。
     requestAudioFocusForPlayback()
