@@ -77,55 +77,69 @@ object AppearanceApplier {
         apply(root, typeface, radius, stroke, spacing)
     }
 
+    /** 同一主题里的按钮共用状态色。值只保存颜色，窗口销毁后不会被缓存持有。 */
+    private class ButtonColors(context: android.content.Context) {
+        val theme = java.lang.ref.WeakReference(context.theme)
+        private val primary = ThemeAttrs.color(context, MaterialR.attr.colorPrimary)
+        private val onSurface = ThemeAttrs.color(context, MaterialR.attr.colorOnSurface)
+        private val states = arrayOf(
+            intArrayOf(-android.R.attr.state_enabled),
+            intArrayOf(android.R.attr.state_pressed),
+            intArrayOf()
+        )
+        private fun alpha(color: Int, a: Int) = (a shl 24) or (color and 0x00FFFFFF)
+
+        val label = ColorStateList.valueOf(primary)
+        val ripple = ColorStateList.valueOf(ThemeAttrs.color(context, MaterialR.attr.colorControlHighlight))
+        val fill = ColorStateList(states, intArrayOf(
+            alpha(onSurface, 0x1F), ThemeAttrs.color(context, MaterialR.attr.colorPrimaryContainer),
+            if (UiStyle.isLiquid()) alpha(primary, 0xEA) else primary
+        ))
+        val content = ColorStateList(states, intArrayOf(
+            alpha(onSurface, 0x61), ThemeAttrs.color(context, MaterialR.attr.colorOnPrimaryContainer),
+            ThemeAttrs.color(context, MaterialR.attr.colorOnPrimary)
+        ))
+    }
+
+    // 同一批 addView 通常共享主题。按实例识别主题，避免相同样式资源的不同窗口串色。
+    private var lastButtonColors: ButtonColors? = null
+
+    private fun buttonColors(view: MaterialButton): ButtonColors {
+        val cached = lastButtonColors
+        if (cached != null && cached.theme.get() === view.context.theme) return cached
+        return ButtonColors(view.context).also { lastButtonColors = it }
+    }
+
     /** XML 里显式指定 ButtonStyle 的按钮不会重新读取 materialButtonStyle，需在这里补齐严格档。 */
     private fun applyStrict(view: View) {
         if (view is MaterialButton) {
-            val context = view.context
-            val primary = ThemeAttrs.color(context, MaterialR.attr.colorPrimary)
-            val primaryContainer = ThemeAttrs.color(context, MaterialR.attr.colorPrimaryContainer)
-            val onContainer = ThemeAttrs.color(context, MaterialR.attr.colorOnPrimaryContainer)
-            val onPrimary = ThemeAttrs.color(context, MaterialR.attr.colorOnPrimary)
-            val onSurface = ThemeAttrs.color(context, MaterialR.attr.colorOnSurface)
-            fun alpha(color: Int, a: Int) = (a shl 24) or (color and 0x00FFFFFF)
-            // 亮色主色较深，玻璃按钮也要配同一套前景。按下时同时切换容器和文字角色。
-            val liquid = UiStyle.isLiquid()
-            val states = arrayOf(
-                intArrayOf(-android.R.attr.state_enabled),
-                intArrayOf(android.R.attr.state_pressed),
-                intArrayOf()
-            )
-            val fill = ColorStateList(
-                states, intArrayOf(alpha(onSurface, 0x1F), primaryContainer, if (liquid) alpha(primary, 0xEA) else primary)
-            )
-            val content = ColorStateList(
-                states, intArrayOf(alpha(onSurface, 0x61), onContainer, onPrimary)
-            )
+            val colors = buttonColors(view)
             val isTextButton = view.backgroundTintList?.defaultColor == android.graphics.Color.TRANSPARENT
             // 显式旧样式可能带有更高的默认下限。保留按钮内缩，多行文字由 wrap_content 撑高。
             val height = view.resources.getDimensionPixelSize(
                 if (isTextButton) R.dimen.strict_control_size else R.dimen.strict_button_height
             )
-            view.minHeight = height + view.insetTop + view.insetBottom
-            view.minimumHeight = view.minHeight
+            val minHeight = height + view.insetTop + view.insetBottom
+            if (view.minHeight != minHeight) view.minHeight = minHeight
+            if (view.minimumHeight != minHeight) view.minimumHeight = minHeight
             if (view.icon != null) {
                 view.iconSize = view.resources.getDimensionPixelSize(R.dimen.strict_icon_size)
                 view.iconPadding = view.resources.getDimensionPixelSize(R.dimen.strict_padding_vertical)
             }
             view.cornerRadius = (view.resources.displayMetrics.density * 999f).toInt()
-            view.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, view.resources.getDimension(
+            val size = view.resources.getDimension(
                 if (isTextButton) R.dimen.strict_label_small else R.dimen.strict_label_medium
-            ))
-            view.rippleColor = ColorStateList.valueOf(
-                ThemeAttrs.color(context, MaterialR.attr.colorControlHighlight)
             )
+            if (view.textSize != size) view.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, size)
+            view.rippleColor = colors.ripple
             if (isTextButton) {
                 view.backgroundTintList = ColorStateList.valueOf(android.graphics.Color.TRANSPARENT)
-                view.setTextColor(primary)
-                view.iconTint = ColorStateList.valueOf(primary)
+                view.setTextColor(colors.label)
+                view.iconTint = colors.label
             } else {
-                view.backgroundTintList = fill
-                view.setTextColor(content)
-                view.iconTint = content
+                view.backgroundTintList = colors.fill
+                view.setTextColor(colors.content)
+                view.iconTint = colors.content
             }
         }
         if (view is MaterialCardView) ColorScheme.seedPalette(view.context)?.applyCard(view)

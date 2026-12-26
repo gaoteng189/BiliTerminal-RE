@@ -33,6 +33,7 @@ class SettingMainActivity : InstanceActivity() {
     private lateinit var searchInput: EditText
     private var entries: List<SettingsIndex.Entry>? = null
     private var indexGeneration = 0
+    private var indexLoading = false
     private var refreshOnReturn = false
     private var savedScroll = 0
 
@@ -52,10 +53,9 @@ class SettingMainActivity : InstanceActivity() {
                 }
             })
             // 首屏先装分类。恢复上次搜索时，在索引完成后再定位滚动位置。
-            buildGroups(useBackground = true)
-            savedInstanceState?.getString(STATE_QUERY)?.let { searchInput.setText(it) }
             savedScroll = savedInstanceState?.getInt(STATE_SCROLL) ?: 0
-            refreshIndex()
+            buildGroups(useBackground = true)
+            savedInstanceState?.getString(STATE_QUERY)?.takeIf { it.isNotEmpty() }?.let { searchInput.setText(it) }
             findViewById<View>(R.id.scrollView).requestFocus()
         }
     }
@@ -86,19 +86,23 @@ class SettingMainActivity : InstanceActivity() {
 
     private fun reload() {
         savedScroll = findViewById<View>(R.id.scrollView).scrollY
-        if (searchInput.text.isBlank()) filter("")
-        refreshIndex()
+        indexGeneration++
+        entries = null
+        indexLoading = false
+        filter(searchInput.text.toString())
     }
 
-    /** 返回时能力、存档和可见行都可能改变。只接收最后一次构建的结果。 */
-    private fun refreshIndex() {
+    /** 搜索才需要索引。连续输入共用一次构建，设置变更后丢弃旧批次。 */
+    private fun loadIndex() {
+        if (indexLoading) return
         val generation = ++indexGeneration
-        entries = null
+        indexLoading = true
         CenterThreadPool.run {
             val next = SettingsIndex.build()
             CenterThreadPool.runOnUiThread {
                 if (generation == indexGeneration && !isFinishing && !isDestroyed) {
                     entries = next
+                    indexLoading = false
                     if (searchInput.text.isNotBlank()) filter(searchInput.text.toString())
                 }
             }
@@ -118,7 +122,10 @@ class SettingMainActivity : InstanceActivity() {
     private fun filter(query: String) {
         val q = query.trim()
         val index = entries
-        if (q.isNotEmpty() && index == null) return
+        if (q.isNotEmpty() && index == null) {
+            loadIndex()
+            return
+        }
         // 清空列表会让正在后台建的那批卡片作废（见 flushGroups 的 generation 判断）
         groupsGeneration++
         settingsContainer.removeAllViews()

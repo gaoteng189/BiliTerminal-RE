@@ -2656,6 +2656,8 @@ TTF/OTF/TTC，应用把它**拷进私有目录**（`filesDir/custom_font/custom_
 
 ### 7.96 界面风格（Material 3 / 严格 M3 / 能量 / 经典）
 
+- **菜单复用和设置搜索（26.12.26）**。返回 `MenuActivity` 时先解析账号对应的可见项、顺序、折叠区、置顶标签和屏幕布局，值相同就复用按钮，未读数和续播目标各自刷新。设置首页首次搜索时再建索引，连续输入只处理最后一次查询，返回时作废旧批次。严格档的按钮按主题实例复用状态色，旧设备的莫奈色板按主题、明暗和种子色复用，Android 12 及以上系统动态色仍按窗口读取。
+
 - **尺寸和密度（26.12.20）**。`UiScaleInput.resolveDensityDpi` 以绝对 DPI 或系统 DPI 为基准，再乘界面倍率。`BiliTerminal.getFitDisplayContext` 和 `BaseActivity.setDensity` 兜底路径都通过 `applyDisplayDensity` 同步换算配置副本的窗口宽、高与最小宽。严格档按换算后的宽度选用默认、w200dp、w300dp 三组资源，菜单行高依次为 40、44、52dp。自绘控件直接取对应像素尺寸，字号由 sp 换算。`AppearanceManager.setDisplayScale` 统一写入尺寸设置和外观版本，页面返回时按版本刷新。
 
 - **按钮和开关卡片（26.12.18）**。严格档的默认行数与内缩由 `ButtonStyle.Strict` 提供，`AppearanceApplier.applyStrict` 按按钮上下内缩补足可见高度，并沿用具体布局声明的行数、最小宽度与内缩。更新页和用户主页的固定高度按钮用 `CompactActionButton` 单行适配字号。带说明的开关卡片由 `SettingsSwitchContent` 统一提供留白，开关本身用 `Widget.ReBili.SettingsSwitch`。
