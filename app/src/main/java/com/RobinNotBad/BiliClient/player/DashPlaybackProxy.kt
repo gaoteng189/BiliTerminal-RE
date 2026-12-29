@@ -123,6 +123,9 @@ class DashPlaybackProxy(
         else -> "manifest.mpd"
     }
 
+    /** 双轨内核直接读取两路文件，沿用同一组预热、换线和回环授权。 */
+    internal fun videoUrl(): String = base + "video.mp4"
+
     /** 独立听歌只读原始音频字节，不需要 MPD 或伪视频轨。 */
     internal fun audioUrl(): String = base + "audio.m4a"
 
