@@ -88,6 +88,7 @@ import org.greenrobot.eventbus.Subscribe
 import org.greenrobot.eventbus.ThreadMode
 import tv.danmaku.ijk.media.player.IMediaPlayer
 import tv.danmaku.ijk.media.player.IjkMediaPlayer
+import tv.danmaku.ijk.media.player.PlaybackPlayer
 
 /**
  * 普通播放器的 Android 入口与运行时状态。各功能文件使用此实例作为接收者，
@@ -112,7 +113,7 @@ class PlayerActivity : Activity(), IMediaPlayer.OnPreparedListener, OptionalFeat
     @Volatile
     internal var destroyed = false
 
-    internal var ijkPlayer: IjkMediaPlayer? = null
+    internal var ijkPlayer: PlaybackPlayer? = null
     internal var mDanmakuView: IDanmakuView? = null
     // 弹幕配置/解析/回调统一交给 DanmakuManager（方案 B），Activity 只保留视图引用做显隐与布局
     internal var danmakuManager: DanmakuManager? = null
@@ -494,7 +495,7 @@ class PlayerActivity : Activity(), IMediaPlayer.OnPreparedListener, OptionalFeat
     /** 锁定期间被拦下的 [finish]，解锁后补执行，避免系统主动的退出请求被永久吞掉。 */
     internal var pendingFinish = false
     @Volatile internal var isAudioOnlyMode = false
-    internal val listenVideoPreparation = ListenVideoPreparation<IjkMediaPlayer>()
+    internal val listenVideoPreparation = ListenVideoPreparation<PlaybackPlayer>()
     internal var isLocalAudioFile = false
 
     /**
@@ -1217,9 +1218,11 @@ class PlayerActivity : Activity(), IMediaPlayer.OnPreparedListener, OptionalFeat
             items += "切回合流"
             items += "重新选 DASH 轨道"
         } else items += "选 DASH 轨道"
-        items += "渲染 Vulkan"
-        items += "渲染 ES3"
-        items += "渲染 ES2"
+        if (before is IjkMediaPlayer) {
+            items += "渲染 Vulkan"
+            items += "渲染 ES3"
+            items += "渲染 ES2"
+        }
         items += "导出性能报告"
         TerminalDialog.menu(this, items = items) { n ->
             if (ijkPlayer !== before || destroyed) return@menu

@@ -6,7 +6,7 @@ import com.RobinNotBad.BiliClient.player.DashPreload
 import com.RobinNotBad.BiliClient.player.DashRoutingPolicy
 import com.RobinNotBad.BiliClient.player.DashTracks
 import com.RobinNotBad.BiliClient.player.VodRequest
-import tv.danmaku.ijk.media.player.IjkMediaPlayer
+import tv.danmaku.ijk.media.player.PlaybackPlayer
 
 /** 用户请求的档位与合流实际提供的档位独立保存，回退时再切换显示值。 */
 internal data class VodRouteQuality(val requested: Int, val servedMuxed: Int) {
@@ -18,7 +18,9 @@ internal class DashRoute(
     val original: String,
     val tracks: DashTracks,
     val compat: Boolean = DashPlaybackProxy.needsCompat(),
-    var preload: DashPreload? = null
+    var preload: DashPreload? = null,
+    var watchFailed: Boolean = false,
+    var softwareRetry: Boolean = false
 )
 
 /** 每个播放器独立持有一路点播。只在主线程更改，异步回调必须校验发起时的代次。 */
@@ -26,7 +28,7 @@ internal class VodRoutingState {
     @Volatile var quality = VodRouteQuality(0, 0)
     var route: DashRoute? = null
     var proxy: DashPlaybackProxy? = null
-    var owner: IjkMediaPlayer? = null
+    var owner: PlaybackPlayer? = null
     var audioFollower: DashAudioFollower? = null
     private var lastFallback: QualityFallback? = null
 
@@ -44,7 +46,7 @@ internal class VodRoutingState {
     var pauseOnPrepared = false
     var resolvedUrl: String? = null
     var fetchingUrl: String? = null
-    var preparing: IjkMediaPlayer? = null
+    var preparing: PlaybackPlayer? = null
     var heights: Map<Int, Int> = emptyMap()
     var fetchingTracks = false
     var switchToken = 0

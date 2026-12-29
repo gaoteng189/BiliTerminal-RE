@@ -34,7 +34,7 @@ import com.bumptech.glide.request.target.CustomTarget
 import java.util.Timer
 import okhttp3.WebSocket
 import org.greenrobot.eventbus.EventBus
-import tv.danmaku.ijk.media.player.IjkMediaPlayer
+import tv.danmaku.ijk.media.player.PlaybackPlayer
 
 /** 与 BaseActivity 的统一开关同口径；放在顶部扩展里，避免在 PlayerActivity 重复声明占行数预算。 */
 internal fun PlayerActivity.playerEventBusEnabled(): Boolean =
@@ -350,7 +350,7 @@ internal fun PlayerActivity.onDestroyImpl(callSuper: () -> Unit) {
  * 播放器的 native 资源会迟迟不释放；这里要的是「立刻开始释放」。
  * 切换点播时，新实例最迟在等待上限后接管显示面。退出时直接释放。
  */
-internal fun PlayerActivity.releaseIjkPlayerAsync(player: IjkMediaPlayer?) {
+internal fun PlayerActivity.releaseIjkPlayerAsync(player: PlaybackPlayer?) {
     if (player == null) return
     val handler = mainHandler
     val done = if (!destroyed && !isLiveMode && handler != null) {

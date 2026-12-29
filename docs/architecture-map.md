@@ -746,7 +746,7 @@ CenterThreadPool.supplyAsyncWithLiveData { fetch...().getOrThrow() }
 | --- | --- | --- |
 | 入口 | `activity/player/PlayerActivity.kt` | `activity/video/ShortVideoPlayerActivity.kt`（462 行；分页实现 `activity/video/ShortVideoPagerAdapter.kt` 2030 行） |
 | 基类 | **直接 `extends Activity`**，不走 `BaseActivity` 体系（自己实现主题、EventBus、横竖屏） | `InstanceActivity` + `ViewPager2` 竖滑翻页 |
-| 播放内核 | **裸 `IjkMediaPlayer`**，`PlayerEngine` 管准备与回调，`PlayerRecovery` 管超时、重试与换线 | `player/IjkPlayerBridge`（Flow 驱动状态）+ `player/DanmakuManager` |
+| 播放内核 | `PlaybackPlayer` 接口，`PlayerEngine` 按实际轨道选 IJK 或实验版 `WatchPlayer`，`PlayerRecovery` 管超时、重试与换线 | `player/IjkPlayerBridge`（Flow 驱动状态）+ `player/DanmakuManager` |
 | 弹幕 | `IDanmakuView` 内联处理（`streamDanmaku`/`createParser` 都在 Activity 里） | `DanmakuManager` |
 | 轮询 | 3 个 `java.util.Timer` 线程（在线人数 5s / 倍速收起 / surface 就绪）+ 2 个主线程 `Handler` 自循环（播放进度 250ms、缓冲速度 500ms） | `IjkPlayerBridge` 内协程，250ms 更新 StateFlow |
 | 预加载 | 无 | `util/VideoPreloadManager`（**只预取播放地址 URL，不预热播放器**） |
@@ -827,7 +827,7 @@ CenterThreadPool.supplyAsyncWithLiveData { fetch...().getOrThrow() }
 
 - **为什么退**：26.10.30 的「播放器内切 1080P」把 DASH 分离流引进来，随后出现音画不同步、音频轨不加载、听视频报 `-10000`；26.10.31 末的一轮改造（先统一时钟内核、后照搬兄弟仓库「普通档合一 MP4 + 高档 DASH」+ 换 ijk 内核补丁 so）在真机上都未通过验收（其中「包体积暴涨 + 完全播不出」已定位为自编译补丁版 `libijk*.so`）。用户最终拍板：**播放器全部相关代码退回 26.10.27 发版状态，其它改动保留**。
 - **退回了什么**（这些文件/目录现在等同于 `git show 26.10.27:<path>`）：`activity/player/**`（`PlayerActivity.kt` 等）、`player/**`（除下方保留项）、`api/PlayerApi.java`、`model/PlayerData.java`、`model/DashData.java`、`app/libs/{arm64-v8a,armeabi-v7a,x86}/libijk*.so`（回到上游预编译版）、`ijkpatch/`（整目录删除，不再需要内核补丁）。`app/build.gradle` 去掉 `exoplayer-core`，`BiliTerminal.kt` 去掉 `DeviceProfile.init(this)`。
-- **当前播放形态**：普通播放器仍是 **裸 `IjkMediaPlayer`**，合一 MP4 单播放器；`PlayerApi.getVideo/getBangumi` 走 fnval=1；听视频模式 = IJK `vn=1`；本地 DASH 双文件用外挂 `android.media.MediaPlayer` + `progressChange()` 漂移校正（§7.4 本地音轨那条仍有效）。**在线 1080P 及以上的「播放器内切档 / DASH 分离流 / 统一时钟内核 / 设备分档 / CDN 备份地址 / 兼容音轨优选」已全部不存在**（`PlayerApi` 与 `PlayerActivity` 里搜不到这些符号）。
+- **当时的播放形态**。26.10.27 的普通播放器使用合一 MP4 单播放器，听视频模式为 IJK `vn=1`，本地 DASH 双文件用外挂 `android.media.MediaPlayer`。现行在线点播见下文「高清双轨的例外」和「精简 FFmpeg 点播内核」。
 - **被保留下来的同批策略文件（不在播放路径上，别误删）**：`player/PlayerStreamPolicy.kt`、`player/QualityAccessPolicy.kt`（+ 两个单测）仍被 `util/AccountStateStore.kt`、`activity/settings/SettingQualityActivity.kt`、`adapter/QualitySelectorAdapter.kt` 使用——它们只负责**清晰度面板的账号权限锁定**，与播放器实现无关，故未随播放器一起回退。
 - `activity/video/JumpToPlayerActivity.kt` 的调用点已同步回 10.27 口径（`PlayerApi.getBangumi(playerData)` / `PlayerApi.getVideo(playerData, download != 0)`），但保留了 26.10.31 的 `AccountStateStore.clampQuality()` 档位夹紧——那是权限功能，不属于播放器。
 - **验证**：`:app:assembleDebug`（standard + coexist 两个 flavor）与 `:app:testStandardDebugUnitTest` 均通过（104 suites / 1110 tests / 0 失败）；模拟器上与真机上的播放行为需按 26.10.27 发版口径复验。
@@ -1831,7 +1831,9 @@ CenterThreadPool.supplyAsyncWithLiveData { fetch...().getOrThrow() }
 - **DASH 1080P60 硬解调度（26.12.27）**。自动选流、预热命中和手动切流都把实际档位与编码传给 `DashRoutingPolicy.decoderOptions`。仅对实际档位 116 覆盖默认参数。32 位进程请求 AVC（7）硬解时设 `mediacodec-sync=0` 分线程送入和取出数据，旧内核设 `framedrop=3`，ARMv7 开启 `rebili-avc-pace` 后最多连续早丢 1 帧。IJK 在准备阶段读取该选项，因此从 1 倍起播再切倍速也能追帧，1 倍时同样可能跳帧。其他硬解组合设 `mediacodec-sync=1`、`framedrop=0`。用 `DashPlaybackProxy.needsCompat()` 判断进程位数，ARM64 播放失败后切到兼容清单仍走原调度。选软解时设 `framedrop=1`。策略在 `prepareAsync` 前按硬解偏好选定，实际解码器以性能面板为准。验证时同时检查视频输出是否还在更新及音画时钟差趋势。
 - **ARMv7 AVC 倍速追帧（26.12.27）**。硬解实际启用时，显示等待按媒体时长除以播放倍率。AVC 送入 MediaCodec 前检查 NAL 类型，1.9 倍起主动跳过非参考切片，其他倍速在临近显示或已落后时才筛帧。超过 1.05 倍且落后超过 130 毫秒时，若队列中已确认同一段内有可独立解码的 IDR，可跳过它前面一段迟到画面，最多 750 毫秒。遇到参数集变更、附加数据、无法解析的包或新的播放段就停止预检。音频仍驱动主时钟，1 倍继续使用微调。补丁和重建方法见 [构建说明](agents/build.md#原生库)。
 - **DASH 音频跟随画面（26.12.23）**。32 位 AVC 1080P60 确认走 MediaCodec 硬解后，在前台 1 倍速播放时复用 250ms 进度轮询。IJK 仍以音频为主时钟，`DashAudioFollower` 用 `avDiff`（视频减音频，秒）反馈给启用 SoundTouch 的 `setSpeed`。视频连续两次落后至少 65ms 才纠偏，内核倍率最低 0.90，连续两次落后不超过 15ms 后恢复 1 倍。暂停、缓冲、定位及后台播放时退出纠偏，长按和手动倍速优先。
-- **播放性能报告（26.12.26）**。调试包的 `PlayerPerformanceBoard` 在看板展开时按实际解码器、渲染路径和用户倍率分组，记录 IJK 设定倍率、全片位置和单调时间。每秒约一次，保留最近 900 条。`PlayerPerfClock` 只用连续播放段的进度增量和经过时间计算实测倍率，暂停、缓冲、跳转、切倍速及结束均中断计时。PSS 每 5 秒由后台线程采集，导出在后台格式化采样快照。
+- **精简 FFmpeg 点播内核（26.12.29 实验分支）**。`PlayerEngine.setDashSource` 在 32 位进程、实际档位 116、AVC 编码 7、开启精简内核且本机库可用时，交给 `player/watch/WatchPlayer`。`DashPlaybackProxy` 的直读模式跳过本机端口，FFmpeg 自定义 AVIO 在各自轨道线程回调 `DashTrackInput.read`，按整条轨道的绝对字节偏移读取。优先返回预热首片，其余数据沿用已有请求头、备用地址和视频磁盘预读。IJK 的兼容清单窗口偏移仅在 `usesDashWindow` 成立时使用。精简内核使用全片时间，定位会更换播放段，旧段的帧与回调作废。听视频由 IJK 接手音轨。
+- **双轨调度**。`scripts/watch-player/` 复用包内 FFmpeg 解封装、AAC 解码、重采样和 AVC 软解，变速用 SoundTouch。两个工作线程各自持有一条轨道，`PcmTimeline` 按实际写入的 PCM 帧数及其媒体时间估算进度。断粮、暂停、定位时停止外推，只有音轨正常结束才让视频尾段自行计时。硬解向 MediaCodec 送 Annex B，按送入的 PTS 核验出队时间。倍速或落后时允许略过非参考帧，严重落后时最多前看 45 包，确认可独立解码的 IDR 才成段跳过。硬解失败在原档位尝试软解，内核失败后原轨转 IJK，再走原有回退。调试面板按送显提交数计算输出帧率，时钟差是送显时间戳减去 PCM 估计位置，实际出声与屏幕呈现仍需真机验收。
+- **播放性能报告（26.12.26）**。调试包的 `PlayerPerformanceBoard` 在看板展开时按实际解码器、渲染路径和用户倍率分组，记录内核设定倍率、全片位置和单调时间。每秒约一次，保留最近 900 条。`PlayerPerfClock` 只用连续播放段的进度增量和经过时间计算实测倍率，暂停、缓冲、跳转、切倍速及结束均中断计时。PSS 每 5 秒由后台线程采集，导出在后台格式化采样快照。
 
 - **错误码从哪个位传来**：`IjkMediaPlayer` 出错走 `onErrorListener(what, extra)`，实测日志「错误码：-10000 附加：0」——**-10000 在 `what` 位、`extra` 是 0**（老代码把 `what` 当“错误码”打印，用户反馈里那串数字就是这么来的）。IJK 也可能把它塞进 `extra`，所以 `player/PlayerErrorPolicy.kt` 的 `classify` 两个位置都判：`what == -10000 || extra == -10000` 都归 `SOURCE_REJECTED`。判错位置的代价是文案掉进「播放器遇到了错误」，白丢「换条线路通常就能放」这条最有用的信息。
 - **-10000 不等于“没抓到链接”**：反馈里用户说「有时可以通过多次尝试播放解决」，说明地址是有的，只是发出去之后源端不回数据（脏节点 / 过期 / 被拒）。真正“没有地址”是另一回事——那种情况在 `startPrepare(url)` 就拦下了，根本不交给 IJK。

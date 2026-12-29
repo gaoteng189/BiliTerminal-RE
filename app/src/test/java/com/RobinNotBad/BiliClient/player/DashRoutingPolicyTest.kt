@@ -19,6 +19,21 @@ import org.junit.Test
 class DashRoutingPolicyTest {
 
     @Test
+    fun watchPlayerRequiresTheEnabled32BitAvcRoute() {
+        fun use(qn: Int = 116, codec: Int = 7, bits32: Boolean = true, enabled: Boolean = true,
+                audio: Boolean = false, failed: Boolean = false) =
+            DashRoutingPolicy.useWatchPlayer(qn, codec, bits32, enabled, audio, failed)
+        assertEquals(true, use())
+        assertEquals(false, use(enabled = false))
+        assertEquals(false, use(bits32 = false))
+        assertEquals(false, use(qn = 80))
+        assertEquals(false, use(qn = 120))
+        assertEquals(false, use(codec = 12))
+        assertEquals(false, use(audio = true))
+        assertEquals(false, use(failed = true))
+    }
+
+    @Test
     fun only32BitHardwareAvcAtActual1080p60AllowsCatchUpAlongsideAudioFollow() {
         val separate = DashRoutingPolicy.DecoderOptions(frameDrop = 3L, mediaCodecSync = 0L, followVideo = true)
         val synchronous = DashRoutingPolicy.DecoderOptions(frameDrop = 0L, mediaCodecSync = 1L)

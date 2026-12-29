@@ -4576,7 +4576,7 @@
     <string name="player_perf_cache">平均缓存 视频 %1$.0f ms / 音频 %2$.0f ms</string>
     <string name="player_perf_memory">内存 PSS 平均 %1$.1f MB / 最高 %2$.1f MB</string>
     <string name="player_perf_clock">平均音画延迟 %1$.0f ms / 平均时钟差 %2$.0f ms</string>
-    <string name="text_player_perf_samples" formatted="false">== 原始样本（时间 | 组 | 解码fps | 输出fps | 缓存V ms | 缓存A ms | CPU% | PSS MB | 音画延迟 ms | 时钟差 ms | IJK 设定倍率 | 用户倍率 | 位置 ms | 单调时间 ms | 连续区间 ms）==</string>
+    <string name="text_player_perf_samples" formatted="false">== 原始样本（时间 | 组 | 解码fps | 输出fps | 缓存V ms | 缓存A ms | CPU% | PSS MB | 音画延迟 ms | 时钟差 ms | 内核设定倍率 | 用户倍率 | 位置 ms | 单调时间 ms | 连续区间 ms）==</string>
     <string name="setting_player_danmaku_fps">弹幕刷新帧率</string>
     <string name="desc_player_danmaku_fps">自动：普通/低配手表 30fps，高性能模式 60fps，省电模式 24fps；降帧可明显降低看视频时的功耗与发热（改完下次进播放页生效）</string>
     <string name="danmaku_fps_auto">自动（推荐）</string>
@@ -4878,6 +4878,11 @@
     <string name="setting_player_dash_threshold">走 DASH 的最低清晰度</string>
     <string name="desc_player_dash_threshold">不低于这一档时走 DASH，低于它走合流 MP4</string>
     <string name="setting_player_dash_prefer_hevc">优先 HEVC 编码</string>
+    <string name="setting_player_dash_watch">精简 FFmpeg 内核（实验）</string>
+    <string name="desc_player_dash_watch">32 位设备播放 1080P60 AVC 时使用，关闭后改用 IJK。下次打开视频生效。</string>
+    <string name="player_watch_path">FFmpeg DASH %1$s</string>
+    <string name="player_watch_stats">%1$d×%2$d %3$s\n解码 %4$.1f / 送显 %5$.1f fps\n队列 V%6$d A%7$d ms\n等待 %8$.0f / 估算差 %9$.0f ms\n首帧 %10$s</string>
+    <string name="player_watch_perf_notes">FFmpeg 的输出帧率按提交到显示面的帧数计算，缓存仅计解码和音频输出队列。延迟为解码后等待送显的时间，时钟差为送显帧时间戳减去按 PCM 样本估算的音频位置。</string>
     <string name="desc_player_dash_prefer_hevc">同一清晰度有 AVC 与 HEVC 两路时优先选 HEVC（更省流量，硬解依赖设备）</string>
     <string name="setting_player_dash_cdn_race">起播 CDN 竞速</string>
     <string name="desc_player_dash_cdn_race">起播时并发请求主/备 CDN，谁先回第一包字节就用谁</string>

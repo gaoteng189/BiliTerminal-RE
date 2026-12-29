@@ -27,6 +27,8 @@ import com.RobinNotBad.BiliClient.player.DashPlaybackProxy
 import com.RobinNotBad.BiliClient.player.DashPreloadManager
 import com.RobinNotBad.BiliClient.player.DashRequest
 import com.RobinNotBad.BiliClient.player.DashRoutingPolicy
+import com.RobinNotBad.BiliClient.player.DashSettings
+import com.RobinNotBad.BiliClient.player.watch.WatchNative
 import com.RobinNotBad.BiliClient.player.IjkNativeLibs
 import com.RobinNotBad.BiliClient.player.MultiPageProgressStore
 import com.RobinNotBad.BiliClient.player.PlayQueueMode
@@ -59,6 +61,8 @@ import java.util.Timer
 import org.greenrobot.eventbus.EventBus
 import tv.danmaku.ijk.media.player.IMediaPlayer
 import tv.danmaku.ijk.media.player.IjkMediaPlayer
+import tv.danmaku.ijk.media.player.PlaybackPlayer
+import com.RobinNotBad.BiliClient.player.watch.WatchPlayer
 
 /**
  * 创建播放器实例；原生库不可用时提示用户并结束页面，返回 null。
@@ -152,7 +156,7 @@ internal fun PlayerActivity.setDisplay() {
         return
     }
     if (destroyed || isFinishing) return
-    val owner = ijkPlayer ?: return
+    val owner = ijkPlayer as? IjkMediaPlayer ?: return
     listenVideoPreparation.configured(owner, isAudioOnlyMode)
     // 反馈 #511：这一轮「重新起播」从这里开始计时——等 surface 与 prepareAsync() 都在它后面，
     // 超时仍没有结果就弹错误引导，不再无限转圈。
@@ -164,49 +168,49 @@ internal fun PlayerActivity.setDisplay() {
     runOnUiThread { loading_text0.text = UiText.of("初始化播放") }
 
     if (isAudioOnlyMode) {
-        ijkPlayer!!.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "vn", 1)
-        ijkPlayer!!.setOption(IjkMediaPlayer.OPT_CATEGORY_CODEC, "skip_frame", 48)
-        ijkPlayer!!.setOption(IjkMediaPlayer.OPT_CATEGORY_CODEC, "skip_loop_filter", 48)
+        owner.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "vn", 1)
+        owner.setOption(IjkMediaPlayer.OPT_CATEGORY_CODEC, "skip_frame", 48)
+        owner.setOption(IjkMediaPlayer.OPT_CATEGORY_CODEC, "skip_loop_filter", 48)
     } else {
         // 硬解默认值：用户显式设过 player_codec 就听用户的，没设过就是硬解。
         // 26.11.07 曾按设备档位默认软解，真机实测低端机软解 720P 只有 14~17fps，是那一版
         // 「有些设备放视频卡顿」的根因（详见 hardwareDecodeEnabled 的注释）。
-        ijkPlayer!!.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec",
+        owner.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec",
             if (hardwareDecodeEnabled()) 1 else 0)
-        ijkPlayer!!.setOption(IjkMediaPlayer.OPT_CATEGORY_CODEC, "skip_loop_filter", 48)
+        owner.setOption(IjkMediaPlayer.OPT_CATEGORY_CODEC, "skip_loop_filter", 48)
         // 26.12.17：ijkplayer 的 `max-fps` 选项默认 31（ff_ffplay_options.h），软解时只要视频帧率
         // 超过它就置 is_video_high_fps，并强制 avctx->skip_frame=AVDISCARD_NONREF（连
         // skip_idct / skip_loop_filter 一起拉到 ALL）——60 帧流丢掉全部非参考帧，实际只剩
         // 约 30 帧，这就是「1080P60 档位解不了 60 帧」的根因（软解路，华为默认软解必中）。
         // 设 -1 关闭这道按帧率的强制丢帧；正常播放的同步丢帧仍由 framedrop 控制。
-        ijkPlayer!!.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "max-fps", -1L)
+        owner.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "max-fps", -1L)
     }
 
-    ijkPlayer!!.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "opensles",
+    owner.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "opensles",
         if (SharedPreferencesUtil.getBoolean("player_audio", false)) 1 else 0)
-    ijkPlayer!!.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-auto-rotate", 1)
-    ijkPlayer!!.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-handle-resolution-change", 1)
-    ijkPlayer!!.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "framedrop", 4)
+    owner.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-auto-rotate", 1)
+    owner.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-handle-resolution-change", 1)
+    owner.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "framedrop", 4)
     // 起播时机由本类自己控：onPrepared 里 `if (isPlaying) ijkPlayer!!.start()`，续播走 playerResume()。
     // 开着自动起播（1）时 prepare 一完成原生层就开播，会绕过「未连耳机外放提醒」（反馈 #501）的拦截——
     // 弹窗还挂着、视频已经在放了。短视频 / IjkPlayerBridge / VideoPlayerCore 本来就设 0。
-    ijkPlayer!!.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "start-on-prepared", 0)
-    ijkPlayer!!.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "analyzeduration", 100)
-    ijkPlayer!!.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "soundtouch", 1)
-    ijkPlayer!!.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "dns_cache_clear", 1)
-    ijkPlayer!!.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "fflags", "flush_packets")
-    ijkPlayer!!.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "reconnect", 1)
+    owner.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "start-on-prepared", 0)
+    owner.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "analyzeduration", 100)
+    owner.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "soundtouch", 1)
+    owner.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "dns_cache_clear", 1)
+    owner.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "fflags", "flush_packets")
+    owner.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "reconnect", 1)
 
     if (!isLiveMode) {
         // 不精确 seek（默认 0）会落到目标前最近的关键帧：切后台回来重挂 surface、
         // 用户拖进度条都会"往回跳一个 GOP"，表现为位置出错。VideoPlayerCore 也开了它
         // （player/VideoPlayerCore.kt:133）。直播不做 seek，故只在非直播下开。
-        ijkPlayer!!.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "enable-accurate-seek", 1)
+        owner.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "enable-accurate-seek", 1)
     }
 
     if (isOnlineVideo) {
-        ijkPlayer!!.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "packet-buffering", 1)
-        ijkPlayer!!.setOption(
+        owner.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "packet-buffering", 1)
+        owner.setOption(
             IjkMediaPlayer.OPT_CATEGORY_PLAYER,
             "max-buffer-size",
             PlayerBufferPolicy.maxBufferBytesLongVideo(
@@ -215,23 +219,23 @@ internal fun PlayerActivity.setDisplay() {
                 PerformanceManager.isEffectiveHighPerf()
             )
         )
-        ijkPlayer!!.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "user_agent", NetWorkUtil.USER_AGENT_WEB)
+        owner.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "user_agent", NetWorkUtil.USER_AGENT_WEB)
         // 弱网韧性（详见 docs/superpowers/specs/2026-10-11-player-network-resilience.md 的 P0-1）：
         // 1) rw_timeout：默认 0 = "读可以永久阻塞"，而且卡住时 IJK 不会回调 onError，
         //    界面上只会一直转圈 —— 这是弱网下直播/长视频"卡死不动"的直接原因；
         // 2) reconnect 只在"某次 read 返回负值"时才生效，而 chunked 直播（is_streamed=1）
         //    在 ffmpeg http.c 里还有一道 `!reconnect_streamed` 就 break 的判定，两者都要开；
         // 3) reconnect_delay_max 单位是秒（默认 120）。
-        ijkPlayer!!.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "rw_timeout", 10_000_000L)
-        ijkPlayer!!.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "addrinfo_timeout", 5_000_000L)
-        ijkPlayer!!.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "reconnect_streamed", 1L)
-        ijkPlayer!!.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "reconnect_delay_max", 5L)
+        owner.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "rw_timeout", 10_000_000L)
+        owner.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "addrinfo_timeout", 5_000_000L)
+        owner.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "reconnect_streamed", 1L)
+        owner.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "reconnect_delay_max", 5L)
         // 4) reconnect_at_eof：直播流被服务端"正常收尾"（chunked 响应干净 EOF）时，
         //    ffmpeg 会当成播完了，reconnect/reconnect_streamed 都不会触发。只有直播加这一项
         //    （spec 的 P0-1 明确要求，见 docs/superpowers/specs/2026-10-11-player-network-resilience.md
         //    §1 第 3 条、§4 P0-1）；点播的 EOF 就是真的播完，加了会无限重连，故只放在直播分支。
         if (isLiveMode) {
-            ijkPlayer!!.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "reconnect_at_eof", 1L)
+            owner.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "reconnect_at_eof", 1L)
         }
         Logu.v("设置ua")
     }
@@ -374,10 +378,15 @@ internal fun PlayerActivity.headersFor(url: String): HashMap<String, String> {
 
 private fun PlayerActivity.setDashSource(mp: IjkMediaPlayer, route: DashRoute) {
     val pair = route.tracks
+    val useWatchPlayer = DashRoutingPolicy.useWatchPlayer(
+        pair.servedQn, pair.videoCodecId, is32Bit = DashPlaybackProxy.needsCompat(),
+        enabled = DashSettings.watchPlayer(), audioOnly = isAudioOnlyMode, failed = route.watchFailed
+    ) && WatchNative.available
     val proxy = DashPlaybackProxy(
         pair.videos, pair.audios, pair.durationMs,
         SharedPreferencesUtil.getString(SharedPreferencesUtil.cookies, ""), route.preload,
-        resumeMs = if (route.compat && !isAudioOnlyMode) initialPositionMs() else 0L, cacheDir = cacheDir
+        resumeMs = if (route.compat && !isAudioOnlyMode) initialPositionMs() else 0L,
+        cacheDir = cacheDir, direct = useWatchPlayer
     )
     vodRouting.proxy = proxy
     vodRouting.owner = mp
@@ -387,6 +396,19 @@ private fun PlayerActivity.setDashSource(mp: IjkMediaPlayer, route: DashRoute) {
         return
     }
     val hardware = hardwareDecodeEnabled()
+    if (useWatchPlayer) {
+        // 选流结果到达前原实例只挂了显示面，还没提交数据源。按同一目标交接给双轨内核。
+        val useCodec = hardware && !route.softwareRetry
+        val player = WatchPlayer(proxy, pair.durationMs, useCodec)
+        val target = surfaceBinder?.currentTarget()
+        ijkPlayer = player
+        vodRouting.owner = player
+        listenVideoPreparation.configured(player, false)
+        if (target != null) attachSurface(target)
+        releaseIjkPlayerAsync(mp)
+        Logu.i("播放", "DASH>FFmpeg 双轨 ${pair.label} 硬解请求=$useCodec")
+        return
+    }
     val options = DashRoutingPolicy.decoderOptions(
         pair.servedQn, pair.videoCodecId, hardware, is32Bit = DashPlaybackProxy.needsCompat()
     )
@@ -465,6 +487,7 @@ internal fun PlayerActivity.initialPositionMs(): Long = when {
 }
 
 internal fun PlayerActivity.MPPrepare(nowurl: String) {
+    val mp = ijkPlayer as? IjkMediaPlayer ?: return
     // 新建加载前中止上一次暂停重绘与残留缓冲计数，避免超时回调或进度判定误伤新实例
     cancelPausedSurfaceRepaint(restoreVolume = false)
     cancelLivePrepareWatchdog()
@@ -474,7 +497,6 @@ internal fun PlayerActivity.MPPrepare(nowurl: String) {
     // 重载期间不能让上一轮的外部音频继续出声；onPrepared 会按新媒体轨道重新选择。
     releaseAudioTrack()
     vodRouting.detach()
-    ijkPlayer!!.setOnPreparedListener(this)
     // 任何一次新的载入（切P / 切清晰度 / 出错重试）都要清掉上一次的错误态，
     // 否则重试后 controlVideo() 仍会认为处于错误态而再次走重新载入分支。
     playerError = false
@@ -485,7 +507,6 @@ internal fun PlayerActivity.MPPrepare(nowurl: String) {
     } else
         runOnUiThread { loading_text0.text = UiText.of("载入视频中") }
     try {
-        val mp = ijkPlayer ?: return
         if (isOnlineVideo) setOnlineSource(mp, nowurl) else mp.setDataSource(nowurl)
     } catch (e: Exception) {
         Logu.w("播放", "设置媒体来源失败：${e.javaClass.simpleName}")
@@ -493,6 +514,7 @@ internal fun PlayerActivity.MPPrepare(nowurl: String) {
         return // 没有有效 data source 的实例不能再调用 prepareAsync。
     }
 
+    ijkPlayer!!.setOnPreparedListener(this)
     ijkPlayer!!.setOnCompletionListener { completedPlayer ->
         if (destroyed || completedPlayer !== ijkPlayer) return@setOnCompletionListener
         if (pausedSurfaceRepainting) {
@@ -615,7 +637,7 @@ internal fun PlayerActivity.MPPrepare(nowurl: String) {
         // 必须返回 true 阻断该改判；错误态与后续处置都在 handlePlayerError 里。
         if (vodRouting.owner === failedPlayer && vodRouting.route != null && !isFinishing) {
             Logu.w("播放", "DASH>播放失败 what=$what extra=$extra 轨道=${vodRouting.route?.tracks?.label} 兼容=${vodRouting.route?.compat}")
-            retryDashOrReturnToMuxed("DASH $what/$extra 回退合流")
+            retryDashOrReturnToMuxed("DASH $what/$extra 回退合流", extra == WatchPlayer.CODEC_FAILURE)
         } else if (!isAudioOnlyMode && vodRouting.proxy?.muxed == true && video_url == nowurl && vodRouting.bypassRelayFor != nowurl && !isFinishing) {
             // Non-seekable origin or another proxy failure: try the same real MP4 directly once.
             vodRouting.bypassRelayFor = nowurl
@@ -826,7 +848,7 @@ internal fun PlayerActivity.hideBufferingOverlay(resumeDanmaku: Boolean) {
  * 不会把新帧刷到刚重建的 Surface 上。这里临时静音 `seekTo` + `start()`，拿到首个渲染帧
  * （或兜底延时）后立即 `pause()` 并还原增益，整个过程 `isPlaying` 保持 `false`。
  */
-internal fun PlayerActivity.repaintPausedSurfaceFrame(player: IjkMediaPlayer, reason: String = "Surface重建") {
+internal fun PlayerActivity.repaintPausedSurfaceFrame(player: PlaybackPlayer, reason: String = "Surface重建") {
     // 外放提醒弹窗挂起期间（反馈 #501）：别为了补一帧把视频放起来。
     if (awaitingSpeakerConfirm) return
     cancelPausedSurfaceRepaint(restoreVolume = false)

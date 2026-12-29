@@ -12,6 +12,8 @@ import com.RobinNotBad.BiliClient.util.CenterThreadPool
 import com.RobinNotBad.BiliClient.util.Logu
 import com.RobinNotBad.BiliClient.util.TerminalDialog
 import tv.danmaku.ijk.media.player.IjkMediaPlayer
+import tv.danmaku.ijk.media.player.PlaybackPlayer
+import com.RobinNotBad.BiliClient.player.watch.WatchPlayer
 
 internal fun PlayerActivity.dashVod() = nativeVod() && !isAudioOnlyMode
 
@@ -26,7 +28,7 @@ internal fun PlayerActivity.vodRequest(qn: Int = vodRouting.quality.requested) =
 
 internal val PlayerActivity.usesDashWindow: Boolean
     get() = !isAudioOnlyMode && vodRouting.owner != null && vodRouting.owner === ijkPlayer &&
-        vodRouting.route?.compat == true
+        ijkPlayer is IjkMediaPlayer && vodRouting.route?.compat == true
 
 internal val PlayerActivity.dashStartMs: Long
     get() = if (usesDashWindow) vodRouting.proxy?.timelineStartMs ?: 0L else 0L
@@ -39,7 +41,7 @@ internal fun PlayerActivity.restartDashWindow(targetMs: Long, play: Boolean = is
     return true
 }
 
-internal fun PlayerActivity.rendererName(mp: IjkMediaPlayer): String = when (mp.getReBiliRenderer()) {
+internal fun PlayerActivity.rendererName(mp: PlaybackPlayer): String = when ((mp as? IjkMediaPlayer)?.getReBiliRenderer()) {
     1 -> "Vulkan"
     2 -> "ES2"
     3 -> "ES3"
@@ -53,13 +55,14 @@ internal fun PlayerActivity.rendererName(mp: IjkMediaPlayer): String = when (mp.
     }
 }
 
-internal fun PlayerActivity.playPathName(mp: IjkMediaPlayer): String {
+internal fun PlayerActivity.playPathName(mp: PlaybackPlayer): String {
+    if (mp is WatchPlayer) return getString(R.string.player_watch_path, vodRouting.route?.tracks?.label.orEmpty())
     if (mp === vodRouting.owner) return "DASH " + vodRouting.route?.tracks?.label.orEmpty()
     return if (debugVod()) "合流 Q$currentQuality" else "IJK"
 }
 
-internal fun PlayerActivity.switchRenderer(mp: IjkMediaPlayer, mode: Int) {
-    if (ijkPlayer !== mp) return
+internal fun PlayerActivity.switchRenderer(mp: PlaybackPlayer, mode: Int) {
+    if (ijkPlayer !== mp || mp !is IjkMediaPlayer) return
     val ok = runCatching { mp.setReBiliRenderer(mode) }.isSuccess
     if (!ok) { noticeStats("切换渲染失败"); return }
     Logu.w("播放", "DASH>渲染切到 ${rendererName(mp)}（请求 mode=$mode）")
@@ -68,8 +71,20 @@ internal fun PlayerActivity.switchRenderer(mp: IjkMediaPlayer, mode: Int) {
 }
 
 
-internal fun PlayerActivity.retryDashOrReturnToMuxed(reason: String) {
+internal fun PlayerActivity.retryDashOrReturnToMuxed(reason: String, codecFailed: Boolean = false) {
     val route = vodRouting.route ?: return
+    if (ijkPlayer is WatchPlayer && !route.watchFailed) {
+        if (codecFailed && !route.softwareRetry) {
+            route.softwareRetry = true
+            Logu.w("播放", "DASH>硬解无可用输出，原档位尝试 FFmpeg 软解")
+            playUrlOnUi(route.original, null, "DASH 软解", route)
+            return
+        }
+        route.watchFailed = true
+        Logu.w("播放", "DASH>精简内核退出，原档位改用 IJK，原因=$reason")
+        playUrlOnUi(route.original, null, "DASH IJK", route)
+        return
+    }
     if (route.compat || isAudioOnlyMode) {
         returnToMuxed(reason)
         return
@@ -134,7 +149,7 @@ internal fun PlayerActivity.awaitDash(url: String): Boolean {
     return true
 }
 
-internal fun PlayerActivity.fetchPairs(original: String, before: IjkMediaPlayer) {
+internal fun PlayerActivity.fetchPairs(original: String, before: PlaybackPlayer) {
     val request = DashRequest.current(vodRequest(120))
     val token = ++vodRouting.switchToken
     fun valid() = !destroyed && !isFinishing && debugVod() && before === ijkPlayer &&

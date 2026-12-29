@@ -3,6 +3,7 @@
 #include <jni.h>
 #include <atomic>
 #include <cstdint>
+#include <deque>
 
 extern "C" {
 #include <libavformat/avformat.h>
@@ -21,6 +22,12 @@ constexpr AVRational micros{1, 1000000};
 struct Track {
     std::atomic<bool> cancelled{false};
     AVFormatContext *format = nullptr;
+    AVIOContext *io = nullptr;
+    JNIEnv *env = nullptr;
+    jobject input = nullptr;
+    jmethodID readAt = nullptr;
+    int64_t size = 0;
+    int64_t offset = 0;
     AVStream *stream = nullptr;
     AVCodecContext *codec = nullptr;
     AVPacket *packet = av_packet_alloc();
@@ -29,9 +36,9 @@ struct Track {
     int64_t target = 0;
 
     virtual ~Track();
-    bool open(const char *url, AVMediaType type, bool hardware);
+    bool open(JNIEnv *owner, jobject source, AVMediaType type, bool hardware);
     bool seek(int64_t timeUs);
-    int read();
+    int read(AVPacket *dest);
     int decode();
     int64_t timestamp(int64_t pts) const;
     virtual void reset() = 0;
@@ -55,12 +62,14 @@ struct Audio final : Track {
 
 struct Video final : Track {
     SwsContext *scaler = nullptr;
+    std::deque<AVPacket *> ahead;
     int nalWidth = 0;
     int surfaceWidth = 0;
     int surfaceHeight = 0;
 
     ~Video() override;
     void reset() override;
+    int nextPacket(int64_t skipBeforeUs);
     int packetForCodec(uint8_t *dest, int capacity, int64_t skipBeforeUs,
                        bool skipNonRef, int64_t &ptsUs);
     bool render(JNIEnv *env, jobject surface);

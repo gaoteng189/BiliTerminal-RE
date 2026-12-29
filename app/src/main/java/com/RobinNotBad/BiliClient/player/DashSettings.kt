@@ -17,6 +17,8 @@ object DashSettings {
     const val KEY_THRESHOLD_QN = "player_dash_threshold_qn"
     /** 首选 HEVC（默认 false = 首选 AVC，兼容性更好）。 */
     const val KEY_PREFER_HEVC = "player_dash_prefer_hevc"
+    const val KEY_WATCH_PLAYER = "player_dash_watch_player"
+    fun watchPlayer(): Boolean = SharedPreferencesUtil.getBoolean(KEY_WATCH_PLAYER, true)
     /** 起播时对主/备 CDN 做首包 TTFB 竞速。默认开。 */
     const val KEY_CDN_RACE = "player_dash_cdn_race"
     /** 中途切流阈值（KB/s）：低于它并连续两个窗口就换下一个 CDN。默认 200。 */

@@ -20,6 +20,7 @@ internal class PcmTimeline {
     private var sampleRate = 1
     private var capacity = 1
     private var running = false
+    private var tailRate = 0f
 
     @Synchronized
     fun reset(positionUs: Long, rate: Int, capacityFrames: Int) {
@@ -31,12 +32,21 @@ internal class PcmTimeline {
         sampleRate = rate
         capacity = capacityFrames
         running = false
+        tailRate = 0f
     }
 
     @Synchronized
     fun running(active: Boolean, nowUs: Long) {
         advance(nowUs)
         running = active
+    }
+
+    /** 只有音频明确到达文件末尾且 PCM 已耗尽，才允许视频尾段独立计时。 */
+    @Synchronized
+    fun videoTail(speed: Float, nowUs: Long) {
+        advance(nowUs)
+        check(queued == 0)
+        tailRate = speed
     }
 
     @Synchronized
@@ -64,7 +74,12 @@ internal class PcmTimeline {
         val delta = nowUs - lastUs
         lastUs = nowUs
         // 时钟倒退或跳过一大段时，仅凭后续的写入背压重新定位。
-        if (!running || queued == 0 || delta !in 1L..1_000_000L) return
+        if (delta !in 1L..1_000_000L) return
+        if (tailRate > 0f) {
+            position += (delta * tailRate).toLong()
+            return
+        }
+        if (!running || queued == 0) return
         val numerator = delta * sampleRate + remainder
         remainder = numerator % 1_000_000
         consume(minOf(queued, (numerator / 1_000_000).toInt()))

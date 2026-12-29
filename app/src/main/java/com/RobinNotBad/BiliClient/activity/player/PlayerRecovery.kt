@@ -383,6 +383,10 @@ private fun PlayerActivity.armVodPrepareWatchdogOnMain() {
                 }
                 VodPrepareTimeoutPolicy.Action.SHOW_ERROR_GUIDE -> {
                     vodPreparePending = false
+                    if (ijkPlayer is com.RobinNotBad.BiliClient.player.watch.WatchPlayer && vodRouting.route != null) {
+                        retryDashOrReturnToMuxed("FFmpeg 准备超时")
+                        return
+                    }
                     // 底层仍在准备，用户收起重试框后继续显示加载状态。
                     Logu.w(
                         "起播超时",

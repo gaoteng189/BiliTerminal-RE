@@ -172,7 +172,7 @@ class PlayerSurfaceBinder(
     }
 
     /** 取当前可用的渲染目标；不可用或已失活返回 null。只在主线程调用。 */
-    private fun currentTarget(): SurfaceTarget? {
+    internal fun currentTarget(): SurfaceTarget? {
         if (!surfaceAlive) return null
         textureView?.let { view ->
             val st = view.surfaceTexture

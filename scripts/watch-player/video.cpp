@@ -7,10 +7,13 @@
 namespace watch {
 
 Video::~Video() {
+    reset();
     sws_freeContext(scaler);
 }
 
 void Video::reset() {
+    for (auto *packet : ahead) av_packet_free(&packet);
+    ahead.clear();
     surfaceWidth = surfaceHeight = 0;
 }
 
@@ -43,36 +46,106 @@ static bool config(Video *video, bool picture, std::vector<uint8_t> &result) {
     return true;
 }
 
-// 只有整个访问单元都由非参考切片与可选分隔符组成时，才可在解码前跳过。
+enum class Access { keep, nonReference, reference, idr };
+
+// 解析长度前缀，只有同类切片与可选分隔符才能提前丢弃。预检时不复制数据。
+static Access inspect(const AVPacket *packet, int nalWidth, uint8_t *dest = nullptr, int capacity = 0,
+                      int *written = nullptr) {
+    const uint8_t *src = packet->data;
+    int left = packet->size;
+    int used = 0;
+    bool extra = false;
+    Access kind = Access::keep;
+    while (left > 0) {
+        if (left < nalWidth) return Access::keep;
+        uint32_t len = 0;
+        for (int i = 0; i < nalWidth; ++i) len = (len << 8) | *src++;
+        left -= nalWidth;
+        if (!len || len > static_cast<uint32_t>(left) || (*src & 0x80)) return Access::keep;
+        int type = *src & 31;
+        if ((type == 1 || type == 5) && len >= 2) {
+            const bool reference = (*src & 0x60) != 0;
+            auto slice = reference ? Access::reference : Access::nonReference;
+            if (type == 5 && reference) slice = Access::idr;
+            if ((type == 5 && !reference) || (kind != Access::keep && kind != slice)) extra = true;
+            kind = slice;
+        } else if (*src != 9) {
+            extra = true;
+        }
+        if (dest) {
+            if (capacity - used < 4 || len > static_cast<uint32_t>(capacity - used - 4)) return Access::keep;
+            std::memcpy(dest + used, prefix, 4);
+            std::memcpy(dest + used + 4, src, len);
+            used += 4 + len;
+        }
+        src += len;
+        left -= len;
+    }
+    if (written) *written = used;
+    return extra ? Access::keep : kind;
+}
+
+// 仅在持续落后时检查一小段压缩包。要求沿途没有参数变化、损坏或附加数据，
+// 跳转目标同时带关键帧标志和 IDR 切片。预检未通过的包全部留在队列中顺序送解。
+int Video::nextPacket(int64_t skipBeforeUs) {
+    if (!ahead.empty()) {
+        av_packet_unref(packet);
+        av_packet_move_ref(packet, ahead.front());
+        av_packet_free(&ahead.front());
+        ahead.pop_front();
+        return 0;
+    }
+    int result = read(packet);
+    if (result < 0 || packet->pts == AV_NOPTS_VALUE || packet->side_data_elems ||
+        (packet->flags & (AV_PKT_FLAG_KEY | AV_PKT_FLAG_CORRUPT))) return result;
+    const auto start = timestamp(packet->pts);
+    if (start < 0 || start + 120000 >= skipBeforeUs) return 0;
+    auto first = inspect(packet, nalWidth);
+    if (first != Access::reference && first != Access::nonReference) return 0;
+    int64_t bytes = 0;
+    while (ahead.size() < 45 && bytes < 2 * 1024 * 1024) {
+        auto *next = av_packet_alloc();
+        if (!next) return AVERROR(ENOMEM);
+        result = read(next);
+        if (result < 0) {
+            av_packet_free(&next);
+            return result == AVERROR_EOF ? 0 : result;
+        }
+        ahead.push_back(next);
+        bytes += next->size;
+        if (next->pts == AV_NOPTS_VALUE || next->side_data_elems || (next->flags & AV_PKT_FLAG_CORRUPT)) break;
+        const auto pts = timestamp(next->pts);
+        if (pts > skipBeforeUs + 60000 || pts < start - 200000) break;
+        const auto kind = inspect(next, nalWidth);
+        if (next->flags & AV_PKT_FLAG_KEY) {
+            if (kind == Access::idr && pts > start) {
+                av_packet_unref(packet);
+                av_packet_move_ref(packet, next);
+                for (auto *old : ahead) av_packet_free(&old);
+                ahead.clear();
+            }
+            break;
+        }
+        if (kind != Access::nonReference && kind != Access::reference) break;
+    }
+    return 0;
+}
+
 int Video::packetForCodec(uint8_t *dest, int capacity, int64_t skipBeforeUs,
                           bool skipNonRef, int64_t &ptsUs) {
     if (nalWidth < 1 || nalWidth > 4) return -1;
     while (!cancelled.load()) {
-        int error = read();
+        int error = nextPacket(skipBeforeUs);
         if (error == AVERROR_EOF) return 0;
-        if (error < 0 || packet->pts == AV_NOPTS_VALUE || packet->side_data_elems) return -1;
+        if (error < 0 || packet->pts == AV_NOPTS_VALUE ||
+            av_packet_get_side_data(packet, AV_PKT_DATA_NEW_EXTRADATA, nullptr)) return -1;
         ptsUs = timestamp(packet->pts);
-        const uint8_t *src = packet->data;
-        int left = packet->size;
         int used = 0;
-        bool nonRef = true;
-        bool slice = false;
-        while (left > 0) {
-            if (left < nalWidth || capacity - used < 4) return -1;
-            uint32_t len = 0;
-            for (int i = 0; i < nalWidth; ++i) len = (len << 8) | *src++;
-            left -= nalWidth;
-            if (!len || len > static_cast<uint32_t>(left) ||
-                len > static_cast<uint32_t>(capacity - used - 4) || (*src & 0x80)) return -1;
-            if (*src == 1 && len >= 2) slice = true;
-            else if (*src != 9) nonRef = false;
-            std::memcpy(dest + used, prefix, 4);
-            std::memcpy(dest + used + 4, src, len);
-            src += len;
-            left -= len;
-            used += 4 + len;
-        }
-        if (nonRef && slice && (skipNonRef || ptsUs < skipBeforeUs)) continue;
+        auto kind = inspect(packet, nalWidth, dest, capacity, &used);
+        if (used == 0) return -1;
+        if (kind == Access::nonReference && !packet->side_data_elems &&
+            !(packet->flags & (AV_PKT_FLAG_KEY | AV_PKT_FLAG_CORRUPT)) &&
+            (skipNonRef || ptsUs < skipBeforeUs)) continue;
         return used;
     }
     return -1;
@@ -117,6 +190,17 @@ bool Video::render(JNIEnv *env, jobject surface) {
 } // namespace watch
 
 using namespace watch;
+
+// 媒体时长换算为实际等待时间。正值等待，零立即提交，负值跳帧。
+// 迟到时至少每 80ms 提交一次。仅在同一媒体段内比较，不能用系统呈现回调驱动进度。
+extern "C" JNIEXPORT jlong JNICALL WATCH_JNI(schedule)(
+        JNIEnv *, jobject, jlong deltaUs, jfloat speed, jlong sinceLastUs) {
+    if (!(speed >= 0.25f && speed <= 4.0f)) speed = 1.0f;
+    double wait = deltaUs / static_cast<double>(speed);
+    if (wait > 1000) return static_cast<jlong>(std::min(wait, 5000001.0));
+    if (wait < -40000 && sinceLastUs >= 0 && sinceLastUs < 80000) return -1;
+    return 0;
+}
 
 extern "C" JNIEXPORT jbyteArray JNICALL WATCH_JNI(config)(
         JNIEnv *env, jobject, jlong ptr, jboolean picture) {

@@ -54,6 +54,7 @@ internal object PlayerSettingsPlan {
         group(Page.QUALITY, Fold.DASH,
             DashSettings.KEY_ENABLED to "dash", DASH_NOTE to "cloud",
             DashSettings.KEY_THRESHOLD_QN to "threshold", DashSettings.KEY_PREFER_HEVC to "hevc",
+            DashSettings.KEY_WATCH_PLAYER to "watch",
             DashSettings.KEY_CDN_RACE to "race", DashSettings.KEY_SWITCH_KBPS to "bandwidth",
             DashSettings.KEY_BLACKLIST_SEC to "timeout", DashSettings.KEY_PRELOAD to "preload",
             DashSettings.KEY_PRELOAD_DELAY_MS to "delay", DashSettings.KEY_PRELOAD_CHUNK_KB to "size")

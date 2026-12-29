@@ -752,6 +752,9 @@ object PlayerSettingsGroups {
                 context.getString(R.string.setting_player_dash_prefer_hevc), DashSettings.KEY_PREFER_HEVC,
                 context.getString(R.string.desc_player_dash_prefer_hevc), "false", { DashSettings.preferHevc() }),
             dashSwitch(
+                context.getString(R.string.setting_player_dash_watch), DashSettings.KEY_WATCH_PLAYER,
+                context.getString(R.string.desc_player_dash_watch), "true", { DashSettings.watchPlayer() }),
+            dashSwitch(
                 context.getString(R.string.setting_player_dash_cdn_race), DashSettings.KEY_CDN_RACE,
                 context.getString(R.string.desc_player_dash_cdn_race), "true", { DashSettings.cdnRace() }),
             dashInput(

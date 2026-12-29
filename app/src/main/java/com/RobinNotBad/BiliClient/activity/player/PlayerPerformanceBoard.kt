@@ -9,13 +9,14 @@ import android.view.Gravity
 import android.widget.FrameLayout
 import android.widget.TextView
 import com.RobinNotBad.BiliClient.R
+import com.RobinNotBad.BiliClient.player.watch.WatchPlayer
 import com.RobinNotBad.BiliClient.util.CenterThreadPool
 import com.RobinNotBad.BiliClient.util.Logu
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import tv.danmaku.ijk.media.player.IjkMediaPlayer
+import tv.danmaku.ijk.media.player.PlaybackPlayer
 
 /** 仅在调试包中创建。主线程读取同一份播放器快照供看板与报告使用。 */
 internal class PlayerPerformanceBoard(private val activity: PlayerActivity) {
@@ -117,7 +118,7 @@ internal class PlayerPerformanceBoard(private val activity: PlayerActivity) {
         panel.text = listOf(path, stats, streamInfo, hint).filter { it.isNotBlank() }.joinToString("\n")
     }
 
-    private fun readStats(mp: IjkMediaPlayer): String = with(activity) {
+    private fun readStats(mp: PlaybackPlayer): String = with(activity) {
         val decoder = getString(when (mp.videoDecoder) {
             1 -> R.string.player_perf_sw
             2 -> R.string.player_perf_hw
@@ -141,7 +142,8 @@ internal class PlayerPerformanceBoard(private val activity: PlayerActivity) {
             measurePss(now)
         }
         val first = if (firstFrameCostMs >= 0L) "$firstFrameCostMs ms" else "—"
-        String.format(Locale.US, getString(R.string.player_perf_stats), mp.videoWidth, mp.videoHeight, decoder,
+        val template = if (mp is WatchPlayer) R.string.player_watch_stats else R.string.player_perf_stats
+        String.format(Locale.US, getString(template), mp.videoWidth, mp.videoHeight, decoder,
             decode, output, video, audio, delay * 1000f, diff * 1000f, first)
     }
 
@@ -196,6 +198,7 @@ internal class PlayerPerformanceBoard(private val activity: PlayerActivity) {
                 Build.VERSION.RELEASE, Build.VERSION.SDK_INT, version))
             val mp = ijkPlayer
             if (mp != null && isPrepared) {
+                if (mp is WatchPlayer) appendLine(getString(R.string.player_watch_perf_notes))
                 appendLine(getString(R.string.player_perf_current, playPathName(mp), rendererName(mp),
                     mp.videoWidth, mp.videoHeight))
                 if (mp === vodRouting.owner && !isAudioOnlyMode) {

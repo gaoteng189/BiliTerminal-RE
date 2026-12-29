@@ -4,6 +4,21 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class PcmTimelineTest {
+    @Test fun onlyTheVideoTailCanAdvanceWithoutAudio() {
+        val clock = PcmTimeline()
+        clock.reset(3_000_000, 44100, 4410)
+        clock.running(true, 0)
+        assertEquals(3_000_000, clock.positionUs(100_000))
+        clock.videoTail(2f, 100_000)
+        assertEquals(3_400_000, clock.positionUs(300_000))
+        clock.videoTail(0f, 300_000)
+        assertEquals(3_400_000, clock.positionUs(500_000))
+        clock.videoTail(1f, 500_000)
+        assertEquals(3_900_000, clock.positionUs(1_000_000))
+        clock.reset(2_000_000, 44100, 4410)
+        assertEquals(2_000_000, clock.positionUs(1_100_000))
+    }
+
     @Test fun rateChangesFollowTheQueuedSamples() {
         val clock = PcmTimeline()
         clock.reset(0, 48000, 4800)

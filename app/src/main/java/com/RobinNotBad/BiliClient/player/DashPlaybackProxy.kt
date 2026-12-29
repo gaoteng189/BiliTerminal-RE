@@ -1,5 +1,6 @@
 package com.RobinNotBad.BiliClient.player
 
+import com.RobinNotBad.BiliClient.util.CenterThreadPool
 import com.RobinNotBad.BiliClient.util.Logu
 import com.RobinNotBad.BiliClient.util.NetWorkUtil
 import okhttp3.Call
@@ -24,12 +25,13 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
- * 双轨回环代理：由同一 IJK 实例读取 MPD 或兼容 HLS 清单，复用两路 DASH 媒体文件。
+ * 双轨回环代理。IJK 读取 MPD 或兼容 HLS 清单，精简内核直接读取两路 DASH 媒体文件。
  *
  * 网络层（TLS 证书、重定向、UA、Cookie 门控、备用 CDN 回退）全部交给 App 里现成的 OkHttp；
- * 播放器的 FFmpeg 只跟 127.0.0.1 的明文 http 说话，不再自己走 TLS。
+ * IJK 只连接 127.0.0.1，精简内核通过 AVIO 回调按位置读字节，两个内核的 TLS 请求均由应用负责。
  * 签名 URL 与 Cookie 都不写进 MPD（MPD 里只有本地地址），也不接受客户端传来的地址。
  *
  * 26.12.16 增强（用户要求的「本地流媒体代理」）：
@@ -42,7 +44,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * 参考 cyq114514/Re-BiliTerminal 的 DashPlaybackProxy 思路改写：请求头改走本仓的 PlayerRequestPolicy，
  * 候选地址由调用方传入（主地址 + backupUrl 列表）。
  */
-class DashPlaybackProxy(
+class DashPlaybackProxy @JvmOverloads constructor(
     video: List<String>,
     audio: List<String>,
     private val durationMs: Long,
@@ -51,14 +53,16 @@ class DashPlaybackProxy(
     val muxed: Boolean = false,
     client: OkHttpClient? = null,
     private val resumeMs: Long = 0L,
-    cacheDir: File? = null
+    cacheDir: File? = null,
+    direct: Boolean = false
 ) : Closeable {
     private val http = client ?: mediaClient()
     private val ownsPool = client == null
     private val activeCalls = mutableSetOf<Call>()
-    private val server: ServerSocket
+    private val server: ServerSocket?
+    private val closed = AtomicBoolean()
     private val path = "/" + UUID.randomUUID() + "/"
-    private val base: String
+    private val base: String get() = "http://127.0.0.1:" + checkNotNull(server).localPort + path
     /** 下载状态按音视频隔离，选中节点、竞速和首片都跟着同一条轨道。 */
     private inner class Track(
         val type: String,
@@ -90,6 +94,8 @@ class DashPlaybackProxy(
     private val video = Track("video", video, preload?.videoTotal ?: -1L, preload?.videoPrefix)
     private val audio = Track("audio", audio, preload?.audioTotal ?: -1L, preload?.audioPrefix)
     private val readAhead = cacheDir?.let { DashReadAheadCache(it) }
+    private val received = AtomicLong()
+    internal val downloadedBytes: Long get() = received.get()
 
     /** 只交接已完整读入的首片，连接、播放器和后台预读仍归旧代理。 */
     internal fun snapshot() = DashPreload(video.snapshot(), audio.snapshot())
@@ -110,10 +116,9 @@ class DashPlaybackProxy(
 
 
     init {
-        server = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
-        base = "http://127.0.0.1:" + server.localPort + path
-        startBoundListener(server) {
-            Thread({ accept() }, "ijk-dash").apply { isDaemon = true }.start()
+        server = if (direct) null else ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
+        if (server != null) startBoundListener(server) {
+            Thread({ accept(server) }, "ijk-dash").apply { isDaemon = true }.start()
         }
     }
 
@@ -123,8 +128,25 @@ class DashPlaybackProxy(
         else -> "manifest.mpd"
     }
 
-    /** 双轨内核直接读取两路文件，沿用同一组预热、换线和回环授权。 */
-    internal fun videoUrl(): String = base + "video.mp4"
+    /** AVIO 直接索引整条轨道。大小未知时只探测一字节，后续调用以原文件偏移为准。 */
+    internal fun openTrack(isAudio: Boolean): DashTrackInput {
+        check(!closed.get())
+        val track = if (isAudio) audio else video
+        if (track.length <= 0) {
+            val probe = openWithRace("bytes=0-0", track, System.nanoTime())
+                ?: throw IOException("无法读取轨道长度")
+            probe.use { track.length = it.total }
+        }
+        val total = track.length
+        val cache = if (isAudio) null else readAhead
+        return DashTrackInput(total, track.prefix) { start, end, out ->
+            if (closed.get()) throw IOException("点播已关闭")
+            val next = cache?.transfer(start, end, total, out) { from, to, sink ->
+                streamRange(sink, track, from, to, total)
+            } ?: start
+            if (next <= end) streamRange(out, track, next, end, total)
+        }
+    }
 
     /** 独立听歌只读原始音频字节，不需要 MPD 或伪视频轨。 */
     internal fun audioUrl(): String = base + "audio.m4a"
@@ -142,16 +164,16 @@ class DashPlaybackProxy(
         return result
     }
 
-    private fun accept() {
+    private fun accept(server: ServerSocket) {
         try {
-            while (!server.isClosed) {
+            while (!closed.get()) {
                 val socket = server.accept()
                 if (sockets.size >= 8) {
                     runCatching { socket.close() }
                     continue
                 }
                 sockets.add(socket)
-                if (server.isClosed) {
+                if (closed.get()) {
                     runCatching { socket.close() }
                     break
                 }
@@ -197,7 +219,7 @@ class DashPlaybackProxy(
             // IJK 在 seek 或 release 时会直接断开旧的 range 请求，不算错误。
         } catch (e: Exception) {
             // 代理线程里的任何意外都不能漏给线程池：未捕获异常会走默认处理器，直接把 App 带崩。
-            if (!server.isClosed) Logu.w("ijk-proxy", "代理请求异常 ${e.javaClass.simpleName}")
+            if (!closed.get()) Logu.w("ijk-proxy", "代理请求异常 ${e.javaClass.simpleName}")
         } finally {
             sockets.remove(socket)
             runCatching { socket.close() }
@@ -279,7 +301,7 @@ class DashPlaybackProxy(
     private fun forget(call: Call) {
         val lastAfterClose = synchronized(activeCalls) {
             activeCalls.remove(call)
-            server.isClosed && activeCalls.isEmpty()
+            closed.get() && activeCalls.isEmpty()
         }
         // A late response may return its connection to the pool after releaseSession's first sweep.
         if (ownsPool && lastAfterClose) http.connectionPool().evictAll()
@@ -300,10 +322,10 @@ class DashPlaybackProxy(
         var u = url
         var hop = 0
         while (hop <= 3) {
-            if (server.isClosed) return null
+            if (closed.get()) return null
             val call = http.newCall(mediaRequest(u, range, cookies))
             synchronized(activeCalls) {
-                if (server.isClosed) return null
+                if (closed.get()) return null
                 activeCalls.add(call)
             }
             var response: Response? = null
@@ -334,7 +356,7 @@ class DashPlaybackProxy(
                 }
                 u = next
             } catch (e: IOException) {
-                if (!server.isClosed) Logu.w("ijk-proxy", "$track ${e.javaClass.simpleName}")
+                if (!closed.get()) Logu.w("ijk-proxy", "$track ${e.javaClass.simpleName}")
                 return null
             } finally {
                 if (!transferred) {
@@ -411,7 +433,7 @@ class DashPlaybackProxy(
                     }
                     if (!keep) result.close()
                 } catch (e: Exception) {
-                    if (!server.isClosed) Logu.w("ijk-proxy", "$track 竞速异常 ${e.javaClass.simpleName}")
+                    if (!closed.get()) Logu.w("ijk-proxy", "$track 竞速异常 ${e.javaClass.simpleName}")
                 } finally {
                     synchronized(calls) {
                         remaining--
@@ -429,7 +451,7 @@ class DashPlaybackProxy(
             finished = true
             selected
         }
-        val stopping = server.isClosed || Thread.currentThread().isInterrupted
+        val stopping = closed.get() || Thread.currentThread().isInterrupted
         for ((index, call) in calls) {
             if (stopping || index != winner?.first) runCatching { call.cancel() }
         }
@@ -504,7 +526,7 @@ class DashPlaybackProxy(
                     val next = cache.transfer(upstreamStart, end, total, out) { from, to, sink ->
                         streamRange(sink, track, from, to, total)
                     }
-                    if (!server.isClosed && next <= end) streamRange(out, track, next, end, total)
+                    if (!closed.get() && next <= end) streamRange(out, track, next, end, total)
                 } else if (first != null) {
                     val pos = pumpWithBackup(out, track, upstreamStart, end, total, first)
                     if (pos <= end) streamRange(out, track, pos, end, total)
@@ -526,7 +548,7 @@ class DashPlaybackProxy(
     private fun streamRange(out: OutputStream, track: Track, startPos: Long, endInc: Long, total: Long) {
         var pos = startPos
         var attempts = 0
-        while (pos <= endInc && attempts < 8 && !server.isClosed) {
+        while (pos <= endInc && attempts < 8 && !closed.get()) {
             attempts++
             val pool = track.ordered()
             var r: OpenResult? = null
@@ -560,7 +582,7 @@ class DashPlaybackProxy(
         var pos = start
         val tried = mutableSetOf<String>()
         try {
-            while (!server.isClosed) {
+            while (!closed.get()) {
                 tried.add(current.candidateHost)
                 tried.add(current.url.host())
                 val alternatives = track.ordered().filter { (_, url) ->
@@ -570,7 +592,7 @@ class DashPlaybackProxy(
                 skipFully(body, pos - current.bodyStart)
                 val result = pump(out, track, body, pos, end, current.url, alternatives.isNotEmpty())
                 pos = result.first
-                if (!result.second || server.isClosed) return pos
+                if (!result.second || closed.get()) return pos
 
                 var next: OpenResult? = null
                 for ((index, candidate) in alternatives) {
@@ -622,6 +644,7 @@ class DashPlaybackProxy(
             }
             if (n <= 0) break
             // 磁盘写入和播放器暂停导致的回环阻塞都与 CDN 速度无关。
+            received.addAndGet(n.toLong())
             if (checkSpeed) readTimeNs += System.nanoTime() - readStart
             out.write(buffer, 0, n)
             pos += n
@@ -665,11 +688,13 @@ class DashPlaybackProxy(
     }
 
     override fun close() {
-        // Synchronously stop accepting consumers, but don't do upstream socket/disk I/O on the caller.
-        runCatching { server.close() }
+        if (!closed.compareAndSet(false, true)) return
+        val listener = server
+        if (listener == null) CenterThreadPool.run { releaseSession() }
+        else runCatching { listener.close() }
     }
 
-    /** Runs exactly once, on the listener thread. Never cancel other sessions sharing an injected client. */
+    /** 每个会话只清理一次。只取消本会话持有的请求，回环监听和直读共用收尾逻辑。 */
     private fun releaseSession() {
         val remaining = synchronized(activeCalls) { activeCalls.toList() }
         for (call in remaining) runCatching { call.cancel() }

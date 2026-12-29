@@ -24,6 +24,13 @@ object DashRoutingPolicy {
 
     data class DecoderOptions(val frameDrop: Long, val mediaCodecSync: Long, val followVideo: Boolean = false)
 
+    /** 按实际选中的双轨档位判断，关闭开关或同一会话已经回退时交给 IJK。 */
+    fun useWatchPlayer(
+        servedQn: Int, videoCodecId: Int, is32Bit: Boolean, enabled: Boolean,
+        audioOnly: Boolean, failed: Boolean
+    ): Boolean = enabled && is32Bit && !audioOnly && !failed &&
+        servedQn == QualityAccessPolicy.QN_1080P60 && videoCodecId == 7
+
     /** Z10 的同步硬解在 60 帧下会逐渐落后，32 位 AVC 尝试分线程送入和取出数据。 */
     fun decoderOptions(
         servedQn: Int, videoCodecId: Int, requestHardware: Boolean, is32Bit: Boolean

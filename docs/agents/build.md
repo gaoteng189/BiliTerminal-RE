@@ -198,3 +198,13 @@ python scripts/ijk-armv7/build.py --ndk /path/to/android-ndk-r21e --sources /pat
 ```
 
 产物写到 `outputs/ijk-armv7/libijkplayer.so`。Windows x64 重建后与 Z10 实测版本逐字节一致，SHA-256 为 `84983027178c3fd169bd6dd08eb210b2ebd14c2f30c0a3a6a83f33aa655948ca`。更新仓库内的库时，同步保留对应源码补丁和实测记录。
+
+### 重建实验版 32 位 FFmpeg 点播内核
+
+`scripts/watch-player/build.py` 使用 NDK r21e 和上表的 `ff-full.tar.gz`、`sound.tar.gz`，先核对两个归档的 SHA-256。使用支持 `tarfile` 数据过滤器的 Python 3.12 或更高版本，在仓库根目录执行。
+
+```bash
+python scripts/watch-player/build.py --ndk /path/to/android-ndk-r21e --sources /path/to/archives --install
+```
+
+脚本为 API 19 的 `armeabi-v7a`、`x86` 生成 `outputs/watch-player/<ABI>/libwatchplayer.so`。传入 `--install` 时，两种架构都成功后才复制到 `app/libs/<ABI>/`。新库链接各架构已有的 `libijkffmpeg.so` 并编入 SoundTouch。升级 FFmpeg 时同步核对头文件和运行时版本，再跑 32 位设备用例 `WatchNativeDeviceTest` 和 `WatchSessionDeviceTest`。
